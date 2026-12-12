@@ -102,14 +102,34 @@ def _check_not_daemon():
         raise BrakeRefused("brake: refused, the watcher itself never sets or lifts the brake (RUNWATCH_DAEMON=1)")
 
 
+def _stdin_is_tty():
+    """True only for an interactive terminal (Windows CRT reports NUL / DEVNULL as a tty)."""
+    if not sys.stdin or not sys.stdin.isatty():
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            import msvcrt
+            handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+            mode = ctypes.c_uint()
+            return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+        except (OSError, ValueError, AttributeError):
+            return False
+    return True
+
+
 def _guard(owner_said, yes, isatty, ask, action):
     _check_not_daemon()
     if (owner_said or "").strip():
         return
-    tty = sys.stdin.isatty() if isatty is None else isatty
+    tty = _stdin_is_tty() if isatty is None else isatty
     if tty:
         if not yes:
-            reply = (ask or input)(f"{action}? [y/N] ")
+            try:
+                reply = (ask or input)(f"{action}? [y/N] ")
+            except EOFError:
+                raise BrakeRefused("brake: with no terminal, pass --owner-said \"<the owner's words approving this>\"; "
+                                   "set or lift the brake only after the owner's yes")
             if reply.strip().lower() not in ("y", "yes"):
                 raise BrakeRefused("brake: not changed", code=0)
     else:
