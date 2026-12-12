@@ -1,0 +1,4 @@
+Assertion status system-wide:
+   BackgroundTask                 0
+   PreventUserIdleSystemSleep     0
+   PreventSystemSleep             0

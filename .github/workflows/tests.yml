@@ -1,0 +1,75 @@
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  unittest:
+    name: ${{ matrix.os }} · Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            python-version: "3.9"
+          - os: ubuntu-latest
+            python-version: "3.13"
+          - os: macos-latest
+            python-version: "3.9"
+          - os: macos-latest
+            python-version: "3.13"
+          - os: windows-latest
+            python-version: "3.9"
+          - os: windows-latest
+            python-version: "3.13"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Privacy lint
+        run: python scripts/privacy_lint.py
+      - name: CLI install/doctor/uninstall smoke test (POSIX)
+        if: runner.os != 'Windows'
+        run: |
+          TMPHOME=$(mktemp -d)
+          RUNWATCH_USER_HOME="$TMPHOME" ./bin/runwatch --version
+          RUNWATCH_USER_HOME="$TMPHOME" ./bin/runwatch install --all
+          RUNWATCH_USER_HOME="$TMPHOME" "$TMPHOME/.local/bin/runwatch" doctor --no-probes
+          RUNWATCH_USER_HOME="$TMPHOME" "$TMPHOME/.local/bin/runwatch" service install --dry-run
+          RUNWATCH_USER_HOME="$TMPHOME" "$TMPHOME/.local/bin/runwatch" uninstall --purge
+          rm -rf "$TMPHOME"
+      - name: Live host reading (POSIX)
+        if: runner.os != 'Windows'
+        run: |
+          TMPHOME=$(mktemp -d)
+          RUNWATCH_USER_HOME="$TMPHOME" ./bin/runwatch status --only host --json > host.json || test $? -le 20
+          python -c "import json; d=json.load(open('host.json')); h=d['readings']['host']; assert h['disks'], h; print('host reading ok:', sorted(h))"
+          RUNWATCH_USER_HOME="$TMPHOME" ./bin/runwatch daemon --foreground --ticks 1 --every 1
+          rm -rf "$TMPHOME" host.json
+      - name: CLI install/doctor/uninstall smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "rw-smoke"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $env:RUNWATCH_USER_HOME = $tmp
+          python bin/runwatch --version
+          python bin/runwatch install --all
+          & "$tmp\.local\bin\runwatch.cmd" doctor --no-probes
+          & "$tmp\.local\bin\runwatch.cmd" service install --dry-run
+          python bin/runwatch status --only host --json > host.json
+          if ($LASTEXITCODE -gt 20) { exit 1 }
+          python -c "import json; d=json.load(open('host.json')); h=d['readings']['host']; assert h['disks'], h; print('host reading ok:', sorted(h))"
+          python bin/runwatch daemon --foreground --ticks 1 --every 1
+          & "$tmp\.local\bin\runwatch.cmd" uninstall --purge
+          Remove-Item -Recurse -Force $tmp

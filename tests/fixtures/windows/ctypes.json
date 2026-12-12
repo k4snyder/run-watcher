@@ -1,0 +1,1 @@
+{"mem": {"total_phys": 17179869184, "avail_phys": 2147483648, "total_page": 25769803776, "avail_page": 4294967296}, "power_desktop": {"ac": 1, "flag": 128, "percent": 255}, "power_battery": {"ac": 0, "flag": 0, "percent": 15}, "times0": [1000, 3000, 1000], "times1": [1100, 3200, 1800]}

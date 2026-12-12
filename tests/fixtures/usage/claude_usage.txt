@@ -1,0 +1,6 @@
+You are currently using your subscription to power your Claude Code usage
+
+Current week (all models): 21% used · resets Dec 13 at 10pm (UTC)
+Current week (Sonnet): 8% used · resets Dec 13 at 10pm (UTC)
+
+What's contributing to your usage?

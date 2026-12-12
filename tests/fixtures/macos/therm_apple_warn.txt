@@ -1,0 +1,2 @@
+Note: Thermal warning level has been recorded at level 2
+Note: No performance warning level has been recorded

@@ -1,0 +1,88 @@
+---
+name: run-watcher
+description: "Watches a long multi-agent or multi-model run: usage pace against a named budget, who is spending, laptop health (disk, memory, thermal, load, battery), stuck lanes and worktrees, and the brake every agent checks. Use when starting or checking on an overnight or multi-hour run, when asked whether usage is on pace, whether the machine is OK, whether a lane is stuck, or to set up phone alerts. Recommends the brake; never pulls it without the user's yes."
+license: MIT
+compatibility: Requires python3 >= 3.9 and the runwatch CLI (install via git clone https://github.com/k4snyder/run-watcher.git ~/.local/share/run-watcher && ~/.local/share/run-watcher/bin/runwatch install).
+metadata:
+  version: "0.1.0"
+---
+
+# run-watcher
+
+`runwatch` watches a long run while it goes and says, in one plain line, when something needs a
+human: usage pace, who is spending, the machine's health, stuck lanes, and the brake. It never acts
+on its own: it recommends, and the user decides. Its sibling, run-planner (`runplan`), decides
+before the run; run-watcher watches during it.
+
+Trigger words: watch the run, how is the run going, are we on pace, burn rate, budget for tonight,
+overnight run, usage alert, is the laptop OK, disk space, memory pressure, thermal, stuck lane,
+hung, no commits, idle agents, brake, pull the brake, stop the run, hold the run, phone alerts.
+
+*(If `runwatch` is not on `PATH`, tell the user and offer the one-line install: `git clone https://github.com/k4snyder/run-watcher.git ~/.local/share/run-watcher && ~/.local/share/run-watcher/bin/runwatch install`.)*
+
+## 1. Decide if it is needed
+
+Runs under 30 minutes, or a single inline task, do not need a watcher. Say so and skip it.
+
+## 2. Start of a run
+
+1. If the user plans with run-planner, make the plan first: `runplan plan ... --json --out plan.json`.
+2. Open the named budget:
+
+   ```
+   runwatch run start NAME --budget claude:+20 --until 07:00 [--plan plan.json] [--workflow ID] [--worktree PATH] [--lane 'GLOB'] [--pid N]
+   ```
+
+   `--until` accepts `HH:MM`, a relative duration like `+6h`, an ISO time, or `reset`. Pass `--workflow` when the run is a workflow, so quiet agents and an ignored brake can be seen. Pass `--lane 'GLOB'` to watch lane output files (optional `<stem>.pid` sidecars next to each lane file, or `--pid N`, track dead processes).
+
+   Paste the printed budget, checkpoints and lines into the run's state notes.
+3. Make sure the watcher runs: `runwatch daemon --ensure`. It returns at once and does nothing if a
+   watcher is already running, service or not. Use `runwatch daemon --stop` to stop a detached watcher.
+4. Put the brake line (section 5) in every agent prompt of the run.
+5. If `runwatch doctor --no-probes` shows `push: no hook configured`, say so in one line and offer `runwatch test-alert --push`
+   once the user has set one up.
+
+## 3. During the run
+
+- At each hourly checkpoint: `runwatch status`. Exit 10 means a WARN is active and 20 a CRIT;
+  neither is a command failure.
+- Spending slower than the line: a budget is a target, so suggest adding lanes. Spending faster than
+  the line: suggest trimming the biggest idle agents at their next check-in.
+- If this session can keep a monitor, `runwatch tail --follow --min warn`. It does not have to:
+  the daemon keeps watching and pushing either way.
+
+## 4. Relaying alerts
+
+One plain sentence per alert, taken from the alert's sentence, then the suggested command, unrun.
+Before acting on anything surprising: `runwatch explain KEY`.
+
+## 5. The brake
+
+Every agent prompt in a long run carries these lines (replace RUN with the run name and BRAKE_DIR with the brake folder:
+`~/.local/state/run-watcher/brake` unless `brake_dir` in `watch.ini` says otherwise):
+
+```
+BRAKE: at start and at every check-in run `runwatch brake check RUN` (or `ls BRAKE_DIR`).
+Exit 31 (or "all" / "RUN" listed): stop. Commit or note your work, write your handoff, return {"braked": true} with what is left.
+Exit 30 (or "all.hold" / "RUN.hold" listed): finish the step you are on, start nothing new, then return as above.
+```
+
+- Never set or lift a brake without the user's yes in this conversation. Then:
+  `runwatch brake set NAME [--hold] --why "..." --owner-said "<their words>"` (with `--hold` it is a
+  hold, without it a stop; NAME may be `all`).
+- Prefer hold over stop, and stop over killing processes (killing a background task loses in-flight work).
+- `runwatch brake lift NAME [--hold] --owner-said "<their words>"` lifts it, after the user's yes.
+
+Worker agents only run `runwatch brake check RUN`; they do not need this skill.
+
+## 6. End of the run
+
+`runwatch run end NAME`, then open the report with target against actual. If a detached watcher is no longer needed, stop it with `runwatch daemon --stop`.
+
+## 7. Never
+
+- pull or lift the brake on your own judgment;
+- kill or pause processes;
+- delete or move files to free disk (name the user's check instead, such as `tmutil listlocalsnapshots /` on macOS);
+- change the user's thresholds in `watch.ini` without asking;
+- put a token, key or password in `watch.ini` (a push hook reads its own secret).

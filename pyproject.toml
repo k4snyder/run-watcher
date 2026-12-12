@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "run-watcher"
+version = "0.1.0"
+description = "Zero-dependency CLI and Agent Skill that watches a long multi-agent run: usage pace, host health, stuck lanes, and the brake."
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "run-watcher contributors" }]
+keywords = ["agent-skills", "cli", "claude", "codex", "gemini", "grok", "monitoring", "multi-model"]
+requires-python = ">=3.9"
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/k4snyder/run-watcher"
+Repository = "https://github.com/k4snyder/run-watcher"
+Issues = "https://github.com/k4snyder/run-watcher/issues"
+
+[project.scripts]
+runwatch = "runwatch.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+runwatch = ["assets/*"]

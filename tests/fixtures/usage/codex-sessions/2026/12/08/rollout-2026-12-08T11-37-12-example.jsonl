@@ -1,0 +1,2 @@
+{"timestamp": "2026-12-08T11:40:00.000Z", "type": "event_msg", "payload": {"type": "agent_message", "message": "working"}}
+{"timestamp": "2026-12-08T11:50:00.000Z", "type": "event_msg", "payload": {"type": "token_count", "info": null, "rate_limits": {"limit_id": "codex", "primary": {"used_percent": 40.0, "window_minutes": 300, "resets_at": 1796760000}, "secondary": {"used_percent": 70.0, "window_minutes": 10080, "resets_at": 1796937536}, "credits": {"has_credits": false, "unlimited": false, "balance": null}, "plan_type": "plus"}}}

@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 210" width="960" height="210" role="img" aria-label="run-watcher — vital signs for long AI runs">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#09090b"/>
+      <stop offset="55%" stop-color="#111114"/>
+      <stop offset="100%" stop-color="#09090b"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="20%" cy="46%" r="34%">
+      <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#14b8a6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tealRule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#14b8a6"/>
+      <stop offset="65%" stop-color="#2dd4bf"/>
+      <stop offset="100%" stop-color="#14b8a6" stop-opacity="0.15"/>
+    </linearGradient>
+    <linearGradient id="trace" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <filter id="softGlow" filterUnits="userSpaceOnUse" x="-20" y="-20" width="280" height="180">
+      <feGaussianBlur stdDeviation="3.2" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <!-- Outer matte-black frame -->
+  <rect x="6" y="6" width="948" height="198" rx="18" fill="url(#bg)" stroke="#27272a" stroke-width="1.5"/>
+  <rect x="6" y="6" width="948" height="198" rx="18" fill="url(#glow)"/>
+  <rect x="14" y="14" width="932" height="182" rx="12" fill="none" stroke="#18181b" stroke-width="1"/>
+
+  <!-- Left graphic: a vital-signs trace, one spike over the line, and the brake a human holds -->
+  <g transform="translate(56, 36)">
+    <rect x="0" y="0" width="234" height="138" rx="14" fill="#0d0d10" stroke="#27272a" stroke-width="1.2"/>
+
+    <!-- Monitor grid -->
+    <g stroke="#18181b" stroke-width="1">
+      <line x1="16" y1="62" x2="170" y2="62"/>
+      <line x1="16" y1="106" x2="170" y2="106"/>
+      <line x1="54" y1="18" x2="54" y2="120"/>
+      <line x1="92" y1="18" x2="92" y2="120"/>
+      <line x1="130" y1="18" x2="130" y2="120"/>
+    </g>
+
+    <!-- The line (threshold) -->
+    <line x1="16" y1="40" x2="170" y2="40" stroke="#52525b" stroke-width="1.6" stroke-dasharray="4 4" stroke-linecap="round"/>
+
+    <!-- The trace: calm, one spike over the line, calm again, into the brake node -->
+    <path d="M 16 84 L 42 84 L 49 76 L 56 84 L 72 84 L 80 96 L 92 24 L 104 108 L 112 84 L 134 84 L 141 77 L 148 84 L 184 84"
+          fill="none" stroke="url(#trace)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" filter="url(#softGlow)"/>
+
+    <!-- The reading that crossed the line -->
+    <circle cx="92" cy="24" r="7" fill="none" stroke="#2dd4bf" stroke-width="1.2" stroke-opacity="0.5"/>
+    <circle cx="92" cy="24" r="3.6" fill="#99f6e4"/>
+
+    <!-- The brake: a hold, pulled by a human -->
+    <circle cx="198" cy="84" r="14" fill="#09090b" stroke="#f4f4f5" stroke-width="2.2"/>
+    <line x1="194" y1="78" x2="194" y2="90" stroke="#14b8a6" stroke-width="2.8" stroke-linecap="round"/>
+    <line x1="202" y1="78" x2="202" y2="90" stroke="#14b8a6" stroke-width="2.8" stroke-linecap="round"/>
+  </g>
+
+  <!-- Brand title + crisp monospace subtitle -->
+  <text x="330" y="96" fill="#fafafa" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="52" font-weight="800" letter-spacing="-1.2">run-watcher</text>
+  <rect x="330" y="114" width="470" height="3.5" rx="1.75" fill="url(#tealRule)"/>
+  <text x="330" y="148" fill="#a1a1aa" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="18" font-weight="500" letter-spacing="0.4">vital signs for long AI runs</text>
+</svg>

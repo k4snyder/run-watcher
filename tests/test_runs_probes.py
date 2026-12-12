@@ -1,0 +1,250 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+import helpers  # noqa: F401
+from helpers import NOW, TMP, FakeRun
+
+from runwatch.alerts import Deduper
+from runwatch.config import Config
+from runwatch.probes import command as C
+from runwatch.probes import run_health as R
+
+LANES = TMP / "lanes"
+
+
+def ctx_for(runs, now=NOW, cfg_text="", runner=None):
+    return {"cfg": Config(text=cfg_text), "now": now, "runs": runs, "active": True, "state": {},
+            "runner": runner or subprocess.run, "platform": sys.platform}
+
+
+def run_with(lanes=(), worktrees=(), pids=(), started=NOW - 3600):
+    return {"name": "night", "lanes": list(lanes), "worktrees": list(worktrees), "pids": list(pids),
+            "started_ts": started, "until_ts": NOW + 3600, "budgets": {}}
+
+
+def touch(p, text="x", mtime=NOW):
+    p = Path(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    os.utime(p, (mtime, mtime))
+    return p
+
+
+class ResultState(unittest.TestCase):
+    def setUp(self):
+        shutil.rmtree(LANES, ignore_errors=True)
+
+    def test_empty_shapes(self):
+        cases = {"a.json": ("", "zero bytes"), "b.json": ("{}", "empty JSON"), "c.json": ("[]", "empty JSON"),
+                 "d.json": ('{"result": ""}', "empty result"), "e.json": ('{"output": "  "}', "empty result"),
+                 "f.json": ("{not json", "invalid JSON"), "g.json": ('{"result": "done"}', "ok"),
+                 "h.log": ("plain text output", "ok"), "i.jsonl": ('{"x":1}\n{"result": ""}', "empty result")}
+        for name, (text, want) in cases.items():
+            self.assertEqual(R.result_state(touch(LANES / name, text)), want, name)
+
+
+class Lanes(unittest.TestCase):
+    def setUp(self):
+        shutil.rmtree(LANES, ignore_errors=True)
+
+    def keys(self, alive, now=NOW, **kw):
+        ctx = ctx_for([run_with(lanes=[str(LANES / "*.out"), str(LANES / "*.json")])], now=now, **kw)
+        r = R.read_lanes(ctx, alive=alive)
+        return sorted((f["key"], f["severity"]) for f in R.judge_lanes(r, ctx))
+
+    def test_quiet_below_at_above(self):
+        touch(LANES / "a.out", mtime=NOW - 9 * 60)
+        touch(LANES / "a.out.pid", "101")
+        self.assertEqual(self.keys(lambda p: True), [])
+        os.utime(LANES / "a.out", (NOW - 600, NOW - 600))
+        self.assertEqual(self.keys(lambda p: True), [("runs.lane_quiet:a", "warn")])
+        os.utime(LANES / "a.out", (NOW - 1200, NOW - 1200))
+        self.assertEqual(self.keys(lambda p: True), [("runs.lane_quiet:a", "crit")])
+        self.assertEqual(self.keys(lambda p: False), [])  # exited with output: fine
+
+    def test_empty_and_dead(self):
+        touch(LANES / "b.json", "{}")
+        touch(LANES / "b.json.pid", "102")
+        touch(LANES / "c.pid", "103")  # a lane whose output never appeared
+        self.assertEqual(self.keys(lambda p: False), [("runs.lane_dead:c", "warn"), ("runs.lane_empty:b", "warn")])
+        self.assertEqual(self.keys(lambda p: True), [])
+
+    def test_run_level_pids(self):
+        touch(LANES / "d.out", mtime=NOW - 11 * 60)
+        ctx = ctx_for([run_with(lanes=[str(LANES / "*.out")], pids=[7])])
+        r = R.read_lanes(ctx, alive=lambda p: p == 7)
+        self.assertEqual([f["key"] for f in R.judge_lanes(r, ctx)], ["runs.lane_quiet:d"])
+
+    def test_lanes_without_pid_sidecars_judge_quiet_and_aged_empty(self):
+        touch(LANES / "quiet.json", '{"step": 1}', mtime=NOW - 15 * 60)
+        touch(LANES / "crit.json", '{"step": 2}', mtime=NOW - 25 * 60)
+        touch(LANES / "fresh_empty.json", "", mtime=NOW - 60)
+        touch(LANES / "aged_empty.json", "", mtime=NOW - 15 * 60)
+        touch(LANES / "aged_obj.json", "{}", mtime=NOW - 12 * 60)
+        ctx = ctx_for([run_with(lanes=[str(LANES / "*.json")])])
+        r = R.read_lanes(ctx, alive=lambda p: False)
+        found = sorted((f["key"], f["severity"]) for f in R.judge_lanes(r, ctx))
+        self.assertEqual(found, [
+            ("runs.lane_empty:aged_empty", "warn"),
+            ("runs.lane_empty:aged_obj", "warn"),
+            ("runs.lane_quiet:crit", "crit"),
+            ("runs.lane_quiet:quiet", "warn"),
+        ])
+
+    def test_run_pids_dead_caught_without_lane_files_or_with_live_peer(self):
+        # Dead --pid with no --lane at all
+        ctx1 = ctx_for([run_with(pids=[404])])
+        r1 = R.read_lanes(ctx1, alive=lambda p: False)
+        self.assertEqual([(f["key"], f["severity"]) for f in R.judge_lanes(r1, ctx1)], [("runs.lane_dead:pid-404", "warn")])
+        # Dead --pid with --lane glob matching zero files (crashed before writing output)
+        ctx2 = ctx_for([run_with(lanes=[str(LANES / "*.json")], pids=[405])])
+        r2 = R.read_lanes(ctx2, alive=lambda p: False)
+        self.assertEqual([(f["key"], f["severity"]) for f in R.judge_lanes(r2, ctx2)], [("runs.lane_dead:pid-405", "warn")])
+        # One live PID must not mask another dead PID
+        touch(LANES / "live.json", '{"step": 1}', mtime=NOW)
+        ctx3 = ctx_for([run_with(lanes=[str(LANES / "*.json")], pids=[101, 102])])
+        r3 = R.read_lanes(ctx3, alive=lambda p: p == 101)
+        self.assertEqual([(f["key"], f["severity"]) for f in R.judge_lanes(r3, ctx3)], [("runs.lane_dead:pid-102", "warn")])
+        # Single dead PID that left a valid non-empty result is clean
+        ctx4 = ctx_for([run_with(lanes=[str(LANES / "*.json")], pids=[103])])
+        r4 = R.read_lanes(ctx4, alive=lambda p: False)
+        self.assertEqual(R.judge_lanes(r4, ctx4), [])
+
+    def test_fake_ten_minute_run_writes_exactly_the_expected_lines(self):
+        """Three lanes: a keeps writing, b last writes at minute 2 and resumes at 8, c ends empty at minute 6."""
+        cfg = "[runs]\nlane_quiet_warn = 2\nlane_quiet_crit = 20\n"
+        d = Deduper()
+        lines = []
+        mt = {"a": NOW, "b": NOW, "c": NOW}
+        for minute in range(0, 11):
+            t = NOW + minute * 60
+            mt["a"] = t
+            if minute < 3 or minute >= 8:
+                mt["b"] = t
+            if minute < 6:
+                mt["c"] = t
+            touch(LANES / "a.out", "a" * (minute + 1), mt["a"])
+            touch(LANES / "b.out", "b" * (minute + 1), mt["b"])
+            touch(LANES / "c.json", "{}" if minute >= 6 else "{\"partial\": 1}", mt["c"])
+            alive = lambda pid, m=minute: not (pid == 3 and m >= 6)  # noqa: E731
+            for n, pid in (("a.out", 1), ("b.out", 2), ("c.json", 3)):
+                touch(LANES / f"{n}.pid", str(pid), mt["a"])
+            ctx = ctx_for([run_with(lanes=[str(LANES / "*.out"), str(LANES / "*.json")])], now=t, cfg_text=cfg)
+            found = R.judge_lanes(R.read_lanes(ctx, alive=alive), ctx)
+            for ev in d.process(found, t):
+                lines.append((minute, ev["state"], ev["finding"]["key"]))
+        self.assertEqual(lines, [(4, "NEW", "runs.lane_quiet:b"), (6, "NEW", "runs.lane_empty:c"),
+                                 (9, "CLEAR", "runs.lane_quiet:b")])
+
+
+class Worktrees(unittest.TestCase):
+    def setUp(self):
+        self.repo = TMP / "wt-repo"
+        shutil.rmtree(self.repo, ignore_errors=True)
+        self.repo.mkdir(parents=True)
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                   GIT_COMMITTER_EMAIL="t@t", GIT_AUTHOR_DATE="@%d +0000" % (NOW - 100 * 60),
+                   GIT_COMMITTER_DATE="@%d +0000" % (NOW - 100 * 60))
+        g = lambda *a: subprocess.run(["git", "-C", str(self.repo)] + list(a), env=env, capture_output=True, check=True)  # noqa: E731
+        g("init", "-q")
+        touch(self.repo / "f.txt", "one", NOW - 100 * 60)
+        g("add", "f.txt")
+        g("commit", "-q", "-m", "one")
+
+    def judged(self, started=NOW - 3 * 3600, now=NOW):
+        ctx = ctx_for([run_with(worktrees=[str(self.repo)], started=started)], now=now)
+        return sorted((f["key"], f["severity"]) for f in R.judge_worktrees(R.read_worktrees(ctx), ctx))
+
+    def test_no_commit_and_stalled(self):
+        self.assertEqual(self.judged(), [("runs.no_commit:wt-repo", "crit")])  # 100 min since the commit
+        self.assertEqual(self.judged(started=NOW - 50 * 60), [("runs.no_commit:wt-repo", "warn")])  # run start is later
+        self.assertEqual(self.judged(started=NOW - 40 * 60), [])
+        touch(self.repo / "f.txt", "two", NOW - 31 * 60)
+        self.assertEqual(self.judged(started=NOW - 40 * 60), [("runs.stalled:wt-repo", "warn")])
+        touch(self.repo / "f.txt", "three", NOW - 5 * 60)
+        self.assertEqual(self.judged(started=NOW - 40 * 60), [])
+
+    def test_bad_worktree_fails_soft(self):
+        ctx = ctx_for([run_with(worktrees=[str(TMP / "not-a-repo")])])
+        f = R.judge_worktrees(R.read_worktrees(ctx), ctx)
+        self.assertEqual(f[0]["key"], "probe.failed:worktree.not-a-repo")
+
+
+class CommandProbe(unittest.TestCase):
+    def script(self, body):
+        p = TMP / "cmdprobe.py"
+        p.write_text(body, encoding="utf-8")
+        return [sys.executable, str(p)]
+
+    def test_findings_and_clear(self):
+        argv = self.script('import json\nprint(json.dumps({"key": "lane-1", "severity": "warn", "sentence": "Lane 1 is slow.", "suggest": "look"}))\n'
+                           'print(json.dumps({"key": "lane-2", "clear": True}))\nprint("garbage")\n')
+        f = C.parse_findings("my-lanes", C.run_command(argv))
+        self.assertEqual([(x["key"], x["severity"]) for x in f], [("ext.my-lanes.lane-1", "warn"), ("probe.failed:my-lanes", "info")])
+        self.assertEqual(f[0]["suggest"], "look")
+
+    def test_timeout_and_oversize_and_exit(self):
+        with self.assertRaises(TimeoutError):
+            C.run_command(self.script("import time\ntime.sleep(5)\n"), timeout=0.5)
+        with self.assertRaises(ValueError):
+            C.run_command(self.script("print('x' * 70000)\n"))
+        with self.assertRaises(RuntimeError):
+            C.run_command(self.script("import sys\nsys.exit(3)\n"))
+
+    def test_no_shell(self):
+        marker = TMP / "pwned"
+        argv = C.split_cmd(f"{sys.executable} -c pass ; touch {marker}") if os.name != "nt" else [sys.executable, "-c", "pass"]
+        try:
+            C.run_command(argv)
+        except Exception:
+            pass
+        self.assertFalse(marker.exists())
+
+    def test_probes_from_config(self):
+        cfg = Config(text=f"[probe.mine]\ntype = command\ncmd = {sys.executable} -c \"print(1)\"\nevery = 30\n")
+        ps = C.PROBES(cfg)
+        self.assertEqual([(p["name"], p["cadence"]) for p in ps], [("mine", 30.0)])
+
+    def test_failed_command_captures_stderr_and_preserves_sentence(self):
+        argv = self.script("import sys\nsys.stderr.write('HTTP 500 upstream error\\nsecond line\\n')\nsys.exit(3)\n")
+        with self.assertRaises(C.CommandError) as cm:
+            C.run_command(argv)
+        self.assertEqual(cm.exception.returncode, 3)
+        self.assertEqual(cm.exception.stderr, "HTTP 500 upstream error")
+
+        p = C.make_probe("demo", {"cmd": f"{sys.executable} {TMP / 'cmdprobe.py'}", "every": "60"})
+        ctx = ctx_for([])
+        r1 = p["read"](ctx)
+        f1 = p["judge"](r1, ctx)
+        self.assertEqual([(x["key"], x["severity"]) for x in f1], [("probe.failed:demo", "info")])
+        self.assertEqual(f1[0]["facts"]["inputs"]["stderr"], "HTTP 500 upstream error")
+        self.assertIn("demo", f1[0]["sentence"])
+        self.assertIn("HTTP 500 upstream error", f1[0]["sentence"])
+        self.assertTrue(f1[0]["sentence"].endswith("it will retry."))
+        self.assertLessEqual(len(f1[0]["sentence"]), 160)
+
+        # Escalates to warn on 3rd consecutive failure
+        p["read"](ctx)
+        r3 = p["read"](ctx)
+        f3 = p["judge"](r3, ctx)
+        self.assertEqual(f3[0]["severity"], "warn")
+        self.assertIn("3 times in a row.", f3[0]["sentence"])
+
+        # Long missing path preserves probe name, filename, and retry suffix within 160 chars
+        long_missing = "/nonexistent/" + "/".join(["segment"] * 20) + "/missing-probe.sh"
+        pm = C.make_probe("demo", {"cmd": long_missing, "every": "60"})
+        fm = pm["judge"](pm["read"](ctx_for([])), ctx_for([]))
+        self.assertEqual(fm[0]["key"], "probe.failed:demo")
+        self.assertIn("demo", fm[0]["sentence"])
+        self.assertIn("missing-probe.sh", fm[0]["sentence"])
+        self.assertTrue(fm[0]["sentence"].endswith("it will retry."))
+        self.assertLessEqual(len(fm[0]["sentence"]), 160)
+
+
+if __name__ == "__main__":
+    unittest.main()

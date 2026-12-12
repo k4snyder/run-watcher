@@ -1,0 +1,15 @@
+[Unit]
+Description=run-watcher: watches the machine and plan usage during long agent runs
+After=basic.target
+
+[Service]
+Type=simple
+ExecStart={exec_start}
+Environment=RUNWATCH_DAEMON=1
+Environment="PATH={path}"
+Restart=on-failure
+RestartSec=30
+Nice=10
+
+[Install]
+WantedBy=default.target
