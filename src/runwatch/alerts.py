@@ -183,8 +183,9 @@ def _in_quiet(spec, now):
 
 
 def split_cmd(cmd):
+    from .util import split_cmd as _split_cmd
     try:
-        return shlex.split(cmd, posix=(os.name != "nt"))
+        return _split_cmd(cmd)
     except ValueError as e:
         raise ConfigError(f"config: [sink.push] cmd: invalid shell quoting: {e}")
 
@@ -199,8 +200,9 @@ def validate_push_section(cfg):
         cfg._bad("sink.push", "type", f"must be 'command', got {raw_type!r}")
     raw_cmd = (sec.get("cmd") or "").strip()
     if raw_cmd:
+        from .util import split_cmd as _split_cmd
         try:
-            shlex.split(raw_cmd, posix=(os.name != "nt"))
+            _split_cmd(raw_cmd)
         except ValueError as e:
             cfg._bad("sink.push", "cmd", f"has invalid shell quoting: {e}")
     raw_min = (sec.get("min") or "").strip()

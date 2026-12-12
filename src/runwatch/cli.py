@@ -569,16 +569,18 @@ def cmd_uninstall(a):
 
 
 def _redact_cmd(cmd):
+    from .util import split_cmd
     try:
-        argv = shlex.split(cmd, posix=(os.name != "nt"))
+        argv = split_cmd(cmd)
     except ValueError:
         argv = cmd.split()
     return f"{argv[0]} <redacted>" if argv else "<redacted>"
 
 
 def _check_command_exec(cmd_str, label):
+    from .util import split_cmd
     try:
-        argv = shlex.split(cmd_str, posix=(os.name != "nt"))
+        argv = split_cmd(cmd_str)
     except ValueError as e:
         return {"ok": False, "exe": None, "reason": f"invalid command syntax ({e})", "fix": f"fix cmd quoting in {label}"}
     if not argv:
@@ -884,6 +886,12 @@ def _emit_error(a, msg):
 
 
 def main(argv=None):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     a = build_parser().parse_args(argv)
     for k, v in (("config", None), ("fresh", False), ("json", False)):
         if not hasattr(a, k):

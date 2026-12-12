@@ -1,6 +1,7 @@
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import unittest
@@ -267,7 +268,7 @@ class Service(unittest.TestCase):
         self.assertEqual(pl["KeepAlive"], {"SuccessfulExit": False})
         self.assertEqual(pl["ThrottleInterval"], 30)
         self.assertEqual(pl["EnvironmentVariables"]["RUNWATCH_DAEMON"], "1")
-        plist_path_parts = pl["EnvironmentVariables"]["PATH"].split(":")
+        plist_path_parts = re.split(r":(?!\\)", pl["EnvironmentVariables"]["PATH"])
         self.assertIn("/opt/homebrew/bin", plist_path_parts)
         self.assertIn("/usr/local/bin", plist_path_parts)
         self.assertIn("/usr/sbin", plist_path_parts)
@@ -344,7 +345,7 @@ class Service(unittest.TestCase):
 
     def test_normalize_path_expands_tilde_dedups_and_appends_macos_dirs(self):
         norm = S.normalize_path("~:~/.dotnet/tools:/usr/bin:/usr/bin:~/.local/bin/", platform="darwin")
-        parts = norm.split(":")
+        parts = re.split(r":(?!\\)", norm)
         self.assertNotIn("~", parts)
         self.assertTrue(all(not p.startswith("~/") for p in parts))
         self.assertEqual(len(parts), len(set(parts)))

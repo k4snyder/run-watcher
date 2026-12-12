@@ -1,8 +1,10 @@
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -142,10 +144,24 @@ class Lanes(unittest.TestCase):
                                  (9, "CLEAR", "runs.lane_quiet:b")])
 
 
+def _rmtree_force(path):
+    def _chmod_retry(func, p, _exc):
+        try:
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+            func(p)
+        except OSError:
+            pass
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_chmod_retry)
+    else:
+        shutil.rmtree(path, onerror=_chmod_retry)
+
+
 class Worktrees(unittest.TestCase):
     def setUp(self):
-        self.repo = TMP / "wt-repo"
-        shutil.rmtree(self.repo, ignore_errors=True)
+        self._base = Path(tempfile.mkdtemp(prefix="wt-", dir=str(TMP)))
+        self.addCleanup(lambda: _rmtree_force(self._base) if self._base.exists() else None)
+        self.repo = self._base / "wt-repo"
         self.repo.mkdir(parents=True)
         env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
                    GIT_COMMITTER_EMAIL="t@t", GIT_AUTHOR_DATE="@%d +0000" % (NOW - 100 * 60),

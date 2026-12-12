@@ -329,7 +329,7 @@ class InstallLifecycle(unittest.TestCase):
                 env_off.pop(k, None)
             ins = subprocess.run(
                 [sys.executable, str(ROOT / "bin" / "runwatch"), "install", "--project", str(proj), "--dev"],
-                env=env_off, capture_output=True, text=True, check=True,
+                env=env_off, capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
             )
             self.assertNotIn("skills wired to full path", ins.stdout)
             self.assertIn("project skills keep bare `runwatch`", ins.stdout)
@@ -411,7 +411,7 @@ class CliJsonDoctorAndGuards(unittest.TestCase):
     def _run(self, env, *args, cwd=None):
         return subprocess.run(
             [sys.executable, str(ROOT / "bin" / "runwatch"), *args],
-            env=env, cwd=cwd, capture_output=True, text=True,
+            env=env, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
 
     def test_doctor_redacts_secret_checks_execs_and_dedups_service(self):

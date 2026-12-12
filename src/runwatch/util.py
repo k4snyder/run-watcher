@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import os
 import re
+import shlex
 import tempfile
 import time
 from pathlib import Path
@@ -123,3 +124,17 @@ def parse_minutes(s):
     if not found:
         raise ValueError(f"not a duration: {s!r}")
     return total
+
+
+def split_cmd(cmd, posix=None):
+    """Split a command string into argv without a shell; strips matching outer quotes on Windows."""
+    is_posix = (os.name != "nt") if posix is None else bool(posix)
+    parts = shlex.split(cmd, posix=is_posix)
+    if not is_posix:
+        cleaned = []
+        for tok in parts:
+            if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
+                tok = tok[1:-1]
+            cleaned.append(tok)
+        return cleaned
+    return parts

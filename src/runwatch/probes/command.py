@@ -13,7 +13,8 @@ import os
 import subprocess
 import threading
 
-from ..alerts import MAX_SENTENCE, SEV, finding, split_cmd
+from ..alerts import MAX_SENTENCE, SEV, finding
+from ..util import split_cmd
 
 TIMEOUT = 20
 CAP = 64 * 1024

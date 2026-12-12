@@ -6,6 +6,7 @@ Every platform call goes through an injectable runner so the tests never touch t
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -122,33 +123,36 @@ def _sam_name():
     return None
 
 
-def _expand_tilde(entry):
+def _expand_tilde(entry, home=None):
+    h = Path(home) if home is not None else user_home()
     if entry == "~":
-        return str(user_home())
+        return str(h)
     if entry.startswith("~/"):
-        return str(user_home() / entry[2:])
+        return str(h / entry[2:])
     return entry
 
 
-def normalize_path(raw_path, platform=None):
+def normalize_path(raw_path, platform=None, home=None):
     """Expand ~ against user_home(), deduplicate preserving order, and ensure standard macOS dirs."""
     k = kind(platform)
+    h = Path(home) if home is not None else user_home()
     sep = ";" if k == "schtasks" else ":"
+    raw_entries = (raw_path or "").split(";") if k == "schtasks" else re.split(r":(?!\\)", raw_path or "")
     out = []
     seen = set()
-    for raw in (raw_path or "").split(sep):
+    for raw in raw_entries:
         part = raw.strip()
         if not part:
             continue
         if k != "schtasks":
-            part = _expand_tilde(part)
+            part = _expand_tilde(part, home=h)
             part = part.rstrip("/") or "/"
         key = part.lower() if k == "schtasks" else part
         if key not in seen:
             seen.add(key)
             out.append(part)
     if k == "launchd":
-        for extra in (str(user_home() / ".local" / "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/sbin"):
+        for extra in (str(h / ".local" / "bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/sbin"):
             norm = extra.rstrip("/") or "/"
             if norm not in seen:
                 seen.add(norm)
@@ -156,13 +160,13 @@ def normalize_path(raw_path, platform=None):
     return sep.join(out)
 
 
-def render(platform=None, python=None, script=None, path=None, user=None):
+def render(platform=None, python=None, script=None, path=None, user=None, home=None):
     """-> the unit file text for this platform."""
     k = kind(platform)
     python = python or python_exe(platform)
     script = str(script or entry_script())
     raw_path = path if path is not None else os.environ.get("PATH", "")
-    path = normalize_path(raw_path, platform=platform)
+    path = normalize_path(raw_path, platform=platform, home=home)
     if k == "launchd":
         t = (ASSETS_DIR / "launchd.plist.in").read_text(encoding="utf-8")
         return t.format(label=LABEL, python=escape(python), script=escape(script), path=escape(path),

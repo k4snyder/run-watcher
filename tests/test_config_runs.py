@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 
 import helpers  # noqa: F401
 from helpers import NOW, ROOT, TMP, fresh_state
@@ -211,7 +212,7 @@ class RunsTests(unittest.TestCase):
         r = runs.start_run("night", ["claude:+20"], "2026-12-08T21:00:00Z", {"claude": {"used": 8}}, now=NOW,
                            worktrees=["/home/example/wt"], lanes=["/tmp/lanes/*.out"], workflow="wf_1")
         self.assertEqual(r["budgets"]["claude"]["target"], 28.0)
-        self.assertEqual(r["worktrees"], ["/home/example/wt"])
+        self.assertEqual(r["worktrees"], [str(Path("/home/example/wt").expanduser())])
         with self.assertRaises(runs.RunError):
             runs.start_run("night", ["claude:+20"], "reset", {"claude": {"used": 8, "reset_ts": NOW + 9}}, now=NOW)
         self.assertEqual([x["name"] for x in runs.list_runs()], ["night"])
@@ -235,7 +236,8 @@ class RunsTests(unittest.TestCase):
         bin_ = [sys.executable, str(ROOT / "bin" / "runwatch")]
         env = dict(os.environ)
         def run(*a, inp=None):
-            return subprocess.run(bin_ + list(a), env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            return subprocess.run(bin_ + list(a), env=env, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
         r = run("run", "start", "night", "--budget", "claude:+20", "--until", "07:00", "--reading", "claude:8")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("no new work at 26% · stop at 28%", r.stdout)
@@ -258,6 +260,13 @@ class RunsTests(unittest.TestCase):
         cfgp.write_text(f"[sink.push]\ntype = command\ncmd = {cmd}\n")
         self.assertEqual(cli.main(["test-alert", "--push", "--config", str(cfgp)]), 0)
         self.assertEqual(out.read_text().strip(), "INFO run-watcher test alert: if this reached you, alerts work.")
+
+    def test_split_cmd_strips_outer_quotes_on_windows(self):
+        from runwatch.util import split_cmd
+        argv = split_cmd(r'"C:\Program Files\Python\python.exe" "C:\tmp\hook.py" --flag', posix=False)
+        self.assertEqual(argv, [r"C:\Program Files\Python\python.exe", r"C:\tmp\hook.py", "--flag"])
+        argv_single = split_cmd(r"'C:\tmp\my script.cmd' arg1", posix=False)
+        self.assertEqual(argv_single, [r"C:\tmp\my script.cmd", "arg1"])
 
 
 if __name__ == "__main__":
