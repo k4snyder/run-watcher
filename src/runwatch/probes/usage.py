@@ -53,15 +53,27 @@ def parse_agy_usage(data):
     return {"windows": windows, "details": details, "credits": None, "note": ""}
 
 
+def _codex_window(slot, minutes):
+    """Codex can return a weekly limit in either slot, even on its own."""
+    if minutes == 300:
+        return "5h"
+    if minutes == 10080:
+        return "weekly"
+    if isinstance(minutes, int) and not isinstance(minutes, bool) and minutes > 0:
+        return f"codex {slot} ({minutes} min)"
+    return f"codex {slot} (duration unknown)"
+
+
 def parse_codex_limits(result):
     rl = result["rateLimits"]
     windows, details = {}, {}
-    for key, label in (("primary", "5h"), ("secondary", "weekly")):
+    for key in ("primary", "secondary"):
         w = rl.get(key)
         if w:
             left = round(100.0 - float(w["usedPercent"]), 1)
-            windows[label] = left
-            details[label] = [{"label": label, "left": left, "reset": w.get("resetsAt")}]
+            label = _codex_window(key, w.get("windowDurationMins"))
+            windows[label] = min(left, windows.get(label, left))
+            details.setdefault(label, []).append({"label": label, "left": left, "reset": w.get("resetsAt")})
     cr = rl.get("credits") or {}
     credits = float(cr["balance"]) if cr.get("hasCredits") and cr.get("balance") is not None else 0.0
     if cr.get("unlimited"):
@@ -317,9 +329,10 @@ def codex_log_reading(root, now, within_s=6 * 3600, tail_bytes=262144):
             if not isinstance(rl, dict) or ts is None:
                 continue
             windows = []
-            for key, label in (("primary", "5h"), ("secondary", "weekly")):
+            for key in ("primary", "secondary"):
                 w = rl.get(key)
                 if isinstance(w, dict) and w.get("used_percent") is not None:
+                    label = _codex_window(key, w.get("window_minutes"))
                     windows.append({"label": label, "left": round(100.0 - float(w["used_percent"]), 1), "reset": w.get("resets_at")})
             cr = rl.get("credits") if isinstance(rl.get("credits"), dict) else {}
             credits = "unlimited" if cr.get("unlimited") else (float(cr["balance"]) if cr.get("has_credits") and cr.get("balance") else 0.0)
@@ -357,13 +370,15 @@ def pool_used(st, window="weekly"):
     if not st or st.get("left") is None:
         return None
     wins = [w for w in st.get("windows") or [] if w.get("left") is not None]
-    pick = [w for w in wins if _is_5h(w["label"]) == (window == "5h")]
+    pick = [w for w in wins if _is_5h(w["label"]) == (window == "5h")
+            and not (w["label"] or "").startswith(("codex primary (", "codex secondary ("))]
     if window != "5h" and any("all models" in (w["label"] or "").lower() for w in pick):
         pick = [w for w in pick if "all models" in (w["label"] or "").lower()]  # the plan-wide window, not a per-model one
     if pick:
         w = min(pick, key=lambda w: w["left"])
         return {"used": round(100 - w["left"], 1), "reset_ts": w.get("reset_ts"), "source": st.get("source"), "at": st.get("at")}
-    if window == "5h":
+    # A five-hour reading alone cannot establish weekly usage. Keep manual budgets.
+    if window == "5h" or wins:
         return None
     return {"used": round(100 - st["left"], 1), "reset_ts": None, "source": st.get("source"), "at": st.get("at")}
 

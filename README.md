@@ -121,6 +121,10 @@ flowchart LR
 
 See the [visual guide](guide.html) for the same thing in pictures.
 
+### Reading Codex limits
+
+A single Codex limit can cover a full week. The displayed label comes from the duration Codex reports. For example, a 10,080-minute window with 12% used shows 88% left for the week, even when it appears first. A 300-minute window covers five hours. Other durations keep their own labels. A five-hour reading alone leaves the weekly budget unknown. If you also use Run Planner, update both tools and run `runwatch status --fresh` to refresh cached readings.
+
 ## Example
 
 ```text
