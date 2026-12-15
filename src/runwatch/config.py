@@ -47,6 +47,8 @@ _SCHEMA = {
         "stale_reading": "pos",
         "window5h_low": "pct",
         "reserve": "pct",
+        "goal_short": "pct",
+        "goal_early": "nonneg",
     },
     "budget": {
         "no_new_work": "line",

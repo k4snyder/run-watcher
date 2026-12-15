@@ -25,6 +25,9 @@ Reads fail soft: an error becomes `probe.failed:<name>` (INFO, WARN after 3 in a
 | `usage.runout:<pool>` | CRIT | at this rate the plan hits 100% more than 60 min before its reset | `[usage] runout_margin` |
 | `usage.pace:<pool>` | WARN | burn over 1.5x the run's pace line for 20 min and the projection crosses the stop line before the run ends | `[usage] pace_factor` |
 | `usage.behind:<pool>` | INFO | more than 25% of the budget behind the hourly checkpoint (room to add lanes) | |
+| `goal.behind:<pool>` | WARN | spend goal: at the measured last-hour burn more than 10 points of the target are still unused at the goal's deadline | `[usage] goal_short` (10) |
+| `goal.early:<pool>` | INFO | spend goal: at the measured last-hour burn the target is reached more than 30 min before the deadline | `[usage] goal_early` (30 min) |
+| `goal.reached:<pool>` | INFO | spend goal: the pool is already at or past its target | |
 | `budget.no_new_work:<run>` | WARN | plan (or the 5h window, for a 5h budget) at the run's no-new-work line | run file |
 | `budget.stop:<run>` | CRIT | at the run's stop line | run file |
 | `spend.reload_share` | WARN | cache reloads 20%+ of the last hour's cost | `[spend] reload_share` |
@@ -50,6 +53,18 @@ Reads fail soft: an error becomes `probe.failed:<name>` (INFO, WARN after 3 in a
 | `host.sleep` | INFO | nothing holds off idle sleep on battery during an active run | |
 | `ext.<probe>.<key>` | as printed | a command probe printed it | `[probe.<name>]` |
 | `probe.failed:<name>` | INFO / WARN | a read failed (WARN after 3 in a row) | |
+
+## Usage goals
+
+A pool can carry a spend goal from run-planner's `goals.ini` (`runplan goal POOL spend --by ...`), read only. A goal
+is active when `mode = spend`, `0 < to <= 100` and `by` is a future ISO time; anything else is no goal. With no
+active goal nothing changes. With one:
+
+- `usage.reserve:<pool>` uses the goal's floor, `100 - to` percent left (never fires at `to = 100`).
+- `usage.rate:<pool>` and `usage.runout:<pool>` are not emitted: a fast burn is the plan.
+- `goal.behind` and `goal.early` need a measured burn rate, which only the `logs` probe has (the pool whose
+  probe is `claude`). Other pools get `goal.reached` only.
+- Everything else (stale readings, credits, the 5-hour window, spend, runs, named-run budgets) is unchanged.
 
 ## Command probes
 

@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .. import cache_dir, runplan_home
 from ..alerts import finding
+from ..goals import active as goal_active, goal_for, load_goals
 from ..util import atomic_write, fmt_duration, local_day_hm, parse_reset, read_json
 
 MIN_PROBE_GAP_S = 300
@@ -292,6 +293,13 @@ def read_usage(ctx):
         atomic_write(cache_dir() / "usage-last.json", json.dumps(last_ok))
     except OSError:
         pass
+    goals = load_goals(now)
+    for name, st in states.items():
+        g = goal_for(goals, name)
+        if g:
+            st["goal"] = g
+        else:
+            st.pop("goal", None)
     return states
 
 
@@ -408,6 +416,11 @@ def judge(states, ctx):
             continue
         p = pools.get(name, {})
         reserve = p.get("reserve", cfg.num("usage", "reserve", 15))
+        goal = goal_active(st.get("goal"), now)
+        reserve_src = ctx.get("pools_src", "default")
+        if goal:
+            reserve, reserve_src = 100.0 - goal["to"], "spend goal (100 - to)"
+            out.extend(_goal_reached(name, st, goal, now))
         if "failed" in (st.get("warn") or ""):
             out.append(finding(f"probe.failed:usage.{name}", "info", f"Could not read {name} usage ({st['warn']}).",
                                facts={"inputs": {"warn": st["warn"]}}))
@@ -427,7 +440,7 @@ def judge(states, ctx):
                     out.append(finding(f"usage.reserve:{name}", "warn",
                                        f"{name.capitalize()} {w['label']} has {w['left']:.0f}% left, under its {reserve:.0f}% reserve.",
                                        facts={"rule": "a plan window below the pool's reserve",
-                                              "thresholds": {"reserve": [reserve, ctx.get("pools_src", "default")]},
+                                              "thresholds": {"reserve": [reserve, reserve_src]},
                                               "inputs": {w["label"]: f"{w['left']}% left"}},
                                        suggest=f"runplan usage --fresh"))
                     break
@@ -470,6 +483,23 @@ def judge(states, ctx):
                 out.append(finding(f"usage.stale:{name}", "info", f"The manual {name} budget is {age} days old.",
                                    suggest=f"runplan budget {name} <percent left>"))
     return out
+
+
+def _goal_reached(name, st, goal, now):
+    """goal.reached from the pool's own reading (the weekly window, else its single budget)."""
+    u = pool_used(st, "weekly")
+    if not u or u["used"] < goal["to"]:
+        return []
+    return [goal_reached_finding(name, u["used"], goal, now, "plan reading")]
+
+
+def goal_reached_finding(name, used, goal, now, basis):
+    return finding(f"goal.reached:{name}", "info",
+                   f"{name.capitalize()} is at {used:.0f}% used, at or past its {goal['to']:g}% spend goal "
+                   f"(deadline {local_day_hm(goal['by_ts'], now)}).",
+                   facts={"rule": "pool at or past its spend goal's target",
+                          "inputs": {"used": f"{used:g}% ({basis})", "goal": f"spend to {goal['to']:g}% by {goal['by']}"},
+                          "notes": ["The goal is the owner's (runplan goal); the watcher never sets one."]})
 
 
 def _probe_key(name, st, pools):
@@ -527,6 +557,9 @@ def summary(states, ctx):
         if on_credits(st):
             cr = st.get("credits")
             txt += f", on credits ({fmt_credits(cr)})"
+        g = goal_active(st.get("goal"), ctx["now"])
+        if g:
+            txt += f", goal {g['to']:g}% used by {local_day_hm(g['by_ts'], ctx['now'])}"
         parts.append(f"{name} {txt}")
     return [("usage", " · ".join(parts))] if parts else []
 

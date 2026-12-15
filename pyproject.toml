@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "run-watcher"
-version = "0.1.0"
+version = "0.2.0"
 description = "Zero-dependency CLI and Agent Skill that watches a long multi-agent run: usage pace, host health, stuck lanes, and the brake."
 readme = "README.md"
 license = { file = "LICENSE" }

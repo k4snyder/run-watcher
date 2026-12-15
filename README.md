@@ -164,6 +164,22 @@ The line that reaches your phone, and the log:
 
 `<UTC time> <SEVERITY> <STATE> <key> | <sentence> | suggest: <command>`. The sentence is at most 160 characters and is the exact text pushed. Not sure why it fired? `runwatch explain usage.pace:claude` shows the rule, the threshold and where it was set, every input and the arithmetic.
 
+## Usage goals
+
+By default the watcher assumes you want to keep a reserve: a fast burn is CRIT and a pool under its reserve warns. When you would rather use a pool up before its quota resets, declare a spend goal with run-planner:
+
+```bash
+runplan goal claude spend --to 100 --by 03:00 --owner-said "use it all before the reset"
+```
+
+The watcher reads that goal (run-planner's `goals.ini`, read only) and, for that pool until the deadline:
+
+- drops `usage.rate` and `usage.runout` (a fast burn is the plan), and puts the reserve at `100 - to` percent left;
+- warns with `goal.behind` when, at the measured burn, more than `[usage] goal_short` (10) points would be left unused at the deadline, with the rate the goal needs;
+- notes `goal.early` when the target will be reached more than `[usage] goal_early` (30) minutes ahead, and `goal.reached` once it is.
+
+Only the pool read from local Claude Code logs has a measured burn rate; other pools get `goal.reached` only. `runwatch status` shows the goal next to the pool (`goal 100% used by 03:00`), and `--json` carries it under the pool's reading. A past deadline, a bad value or no file means no goal. The watcher never declares a goal itself.
+
 ## The brake
 
 The brake is a file. Every agent checks it. **Only a human sets or lifts it.**
