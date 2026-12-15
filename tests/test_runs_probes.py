@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import helpers  # noqa: F401
 from helpers import NOW, TMP, FakeRun
@@ -48,6 +49,35 @@ class ResultState(unittest.TestCase):
                  "h.log": ("plain text output", "ok"), "i.jsonl": ('{"x":1}\n{"result": ""}', "empty result")}
         for name, (text, want) in cases.items():
             self.assertEqual(R.result_state(touch(LANES / name, text)), want, name)
+
+    def test_done_only_for_a_complete_final_result(self):
+        cases = {
+            # one whole JSON object with a result: finished
+            "a.json": ('{"result": "done"}', ("ok", True)),
+            "b.json": ('{"output": "text"}', ("ok", True)),
+            "c.json": ('{"status": "ok", "response": "all checks passed", "num_turns": 3}', ("ok", True)),
+            "d.json": ('{\n  "response": "pretty printed"\n}\n', ("ok", True)),
+            "e.out": ('{"type": "result", "subtype": "error_max_turns"}', ("ok", True)),
+            # complete documents that are not a result keep today's checks
+            "f.json": ('{"step": 1}', ("ok", False)),
+            "g.json": ('{"result": ""}', ("empty result", False)),
+            "h.json": ('[{"result": "done"}]', ("ok", False)),
+            "i.log": ("plain text output", ("ok", False)),
+            "j.json": ("", ("zero bytes", False)),
+            # JSON lines: only a last line that is the result is final
+            "k.jsonl": ('{"type": "start"}\n{"type": "result", "result": "done"}\n', ("ok", True)),
+            "l.jsonl": ('{"type": "start"}\n{"result": "done"}', ("ok", True)),
+            "m.jsonl": ('{"type": "start"}\n{"output": "partial"}\n', ("ok", False)),
+            "n.jsonl": ('{"response": "one line so far"}', ("ok", False)),
+            "o.json": ('{"type": "start"}\n{"response": "partial"}', ("ok", False)),
+            "p.jsonl": ('{"type": "start"}\n{"type": "result", "result": ""}', ("empty result", False)),
+            "q.jsonl": ('{"type": "start"}\n{"result": "do', ("invalid JSON", False)),
+        }
+        for name, (text, want) in cases.items():
+            path = touch(LANES / name, text)
+            self.assertEqual(R.result_info(path), want, name)
+            self.assertEqual(R.result_state(path), want[0], name)
+        self.assertEqual(R.result_info(LANES / "never-written.json"), ("missing", False))
 
 
 class Lanes(unittest.TestCase):
@@ -97,6 +127,64 @@ class Lanes(unittest.TestCase):
             ("runs.lane_quiet:crit", "crit"),
             ("runs.lane_quiet:quiet", "warn"),
         ])
+
+    FINAL = '{"status": "ok", "response": "all checks passed"}'
+
+    def judged(self, alive=lambda p: False, pids=()):
+        ctx = ctx_for([run_with(lanes=[str(LANES / "*")], pids=pids)])
+        r = R.read_lanes(ctx, alive=alive)
+        return r, sorted((f["key"], f["severity"]) for f in R.judge_lanes(r, ctx)), ctx
+
+    def test_finished_result_is_not_quiet_without_a_pid(self):
+        touch(LANES / "warn.json", self.FINAL, mtime=NOW - 15 * 60)
+        touch(LANES / "crit.json", self.FINAL, mtime=NOW - 25 * 60)
+        touch(LANES / "stream.jsonl", '{"type": "start"}\n{"type": "result", "result": "done"}\n', mtime=NOW - 25 * 60)
+        touch(LANES / "progress.json", '{"step": 1}', mtime=NOW - 15 * 60)
+        r, found, _ = self.judged()
+        self.assertEqual(found, [("runs.lane_quiet:progress", "warn")])
+        self.assertEqual({x["lane"]: x["done"] for x in r["lanes"]},
+                         {"warn": True, "crit": True, "stream": True, "progress": False})
+
+    def test_finished_result_is_not_quiet_while_a_run_level_pid_lives(self):
+        touch(LANES / "warn.json", self.FINAL, mtime=NOW - 15 * 60)
+        touch(LANES / "crit.json", self.FINAL, mtime=NOW - 25 * 60)
+        touch(LANES / "progress.json", '{"step": 1}', mtime=NOW - 25 * 60)
+        r, found, _ = self.judged(alive=lambda p: p == 7, pids=[7])
+        self.assertEqual(found, [("runs.lane_quiet:progress", "crit")])
+        self.assertEqual([x["alive"] for x in r["lanes"]], [True, True, True])
+
+    def test_lane_with_its_own_live_pid_is_still_quiet(self):
+        touch(LANES / "own.json", self.FINAL, mtime=NOW - 15 * 60)
+        touch(LANES / "own.json.pid", "101")
+        r, found, _ = self.judged(alive=lambda p: p == 101)
+        self.assertEqual(found, [("runs.lane_quiet:own", "warn")])
+        self.assertFalse(r["lanes"][0]["done"])
+        r, found, _ = self.judged(alive=lambda p: False)  # its process exited: finished, nothing to report
+        self.assertEqual(found, [])
+        self.assertTrue(r["lanes"][0]["done"])
+
+    def test_summary_names_a_finished_lane_and_does_not_count_it_as_writing(self):
+        touch(LANES / "fresh.json", self.FINAL, mtime=NOW - 5)
+        touch(LANES / "busy.out", "still going", mtime=NOW - 5)
+        r, found, ctx = self.judged(alive=lambda p: p == 7, pids=[7])
+        self.assertEqual(found, [])
+        self.assertEqual(R.summary_lanes(r, ctx), [("runs", "1 lane writing · lane fresh finished (ok)")])
+
+    def test_big_result_is_judged_by_its_last_complete_line(self):
+        event = '{"type": "progress", "note": "' + "x" * 40 + '"}\n'
+        final = '{"type": "result", "result": "done"}\n'
+        with mock.patch.object(R, "MAX_RESULT_READ", 200), mock.patch.object(R, "TAIL_READ", 120):
+            touch(LANES / "finished.jsonl", event * 8 + final, mtime=NOW - 15 * 60)
+            touch(LANES / "inflight.jsonl", event * 8, mtime=NOW - 15 * 60)
+            touch(LANES / "cut.jsonl", event * 8 + '{"type": "result", "result": "do', mtime=NOW - 15 * 60)
+            touch(LANES / "oneline.json", '{"response": "' + "y" * 400 + '"}', mtime=NOW - 15 * 60)
+            touch(LANES / "text.out", "log line\n" * 40 + final, mtime=NOW - 15 * 60)
+            r, found, _ = self.judged()
+        self.assertTrue(all(x["size"] > 200 and x["result"] == "ok" for x in r["lanes"]))
+        self.assertEqual({x["lane"]: x["done"] for x in r["lanes"]},
+                         {"finished": True, "inflight": False, "cut": False, "oneline": False, "text": False})
+        self.assertEqual(found, [("runs.lane_quiet:cut", "warn"), ("runs.lane_quiet:inflight", "warn"),
+                                 ("runs.lane_quiet:oneline", "warn"), ("runs.lane_quiet:text", "warn")])
 
     def test_run_pids_dead_caught_without_lane_files_or_with_live_peer(self):
         # Dead --pid with no --lane at all
