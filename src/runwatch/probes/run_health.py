@@ -94,12 +94,11 @@ def _tail_done(path, size):
     """Over MAX_RESULT_READ the file is not read whole: only a JSON result's last complete line can show it finished."""
     try:
         with open(path, "rb") as f:
-            head = f.read(64).lstrip()[:1]
+            if not (Path(path).suffix.lower() in (".json", ".jsonl") or f.read(64).lstrip()[:1] in (b"{", b"[")):
+                return False  # plain text is never a result, so a large log costs one small read
             f.seek(max(0, size - TAIL_READ))
             tail = f.read(TAIL_READ).decode("utf-8", "replace").strip()
     except OSError:
-        return False
-    if not (Path(path).suffix.lower() in (".json", ".jsonl") or head in (b"{", b"[")):
         return False
     _, cut, last = tail.rpartition("\n")
     if not cut:  # no line start inside the tail, so the last line is not whole
