@@ -19,7 +19,7 @@ from pathlib import Path
 
 from ..alerts import finding
 from ..brake import applies as brakes_applying
-from ..goals import active as goal_active, goal_for, load_goals
+from ..goals import active as goal_active, behind_finding, early_finding, goal_for, in_grace, load_goals, reached_finding
 from ..pace import expected_at, line_rate, lines
 from ..util import fmt_duration, local_day_hm
 
@@ -528,47 +528,50 @@ def judge(a, ctx):
 
 
 def _goal_judge(a, goal, ctx, base_facts):
-    """goal.behind / goal.early / goal.reached for the log pool, from the plan estimate and the last hour's burn."""
+    """Fallback when run-planner gave no verdict: goal.behind (INFO) / goal.early / goal.reached for the log pool,
+    from the plan estimate and the last hour's burn in this machine's logs."""
     cfg, now = ctx["cfg"], ctx["now"]
     pool, pct, rate = a.get("pool", "claude"), a["plan"].get("pct"), a["rate_pts_h"]
-    P, to = pool.capitalize(), goal["to"]
+    to = goal["to"]
+    from .usage import pool_used
+    ust = ((ctx.get("readings") or {}).get("usage") or {}).get(pool) or {}
+    if (ust.get("goal") or {}).get("verdict") == "runplan":
+        return []  # run-planner's verdict is the one judge; the usage probe raises it
     if pct is None:
         return []
-    from .usage import goal_reached_finding, pool_used
-    u = pool_used(((ctx.get("readings") or {}).get("usage") or {}).get(pool), "weekly")
+    u = pool_used(ust, "weekly")
     if u and u["used"] >= to:
         return []  # the usage probe already reports goal.reached from the reading itself
     if pct >= to:
-        return [goal_reached_finding(pool, pct, goal, now, "reading + log estimate")]
+        return [reached_finding(pool, pct, goal, now, "reading + log estimate")]
     if rate is None:
         return []  # under 20 minutes of data: no measured rate, so no projection
     hours_left = (goal["by_ts"] - now) / 3600
-    deadline = local_day_hm(goal["by_ts"], now)
     need = (to - pct) / hours_left
     unused = to - (pct + rate * hours_left)
     short = cfg.num("usage", "goal_short", 10)
     early_min = cfg.num("usage", "goal_early", 30)
-    facts = {**base_facts, "inputs": {**base_facts["inputs"], "goal": f"spend to {to:g}% by {goal['by']}"}}
+    grace = cfg.num("usage", "goal_grace", 30)
+    notes = base_facts["notes"] + ["No run-planner verdict: the rate is from this machine's logs only, so spending "
+                                   "elsewhere is not counted. That is why goal.behind is INFO here."]
     if a.get("hours_to_reset") and a["hours_to_reset"] < hours_left:
-        facts["notes"] = facts["notes"] + ["The plan resets before the goal's deadline; the projection ignores the reset."]
+        notes = notes + ["The plan resets before the goal's deadline; the projection ignores the reset."]
+    facts = {**base_facts, "notes": notes, "inputs": {**base_facts["inputs"], "goal": f"spend to {to:g}% by {goal['by']}"}}
     if unused > short:
-        return [finding(f"goal.behind:{pool}", "warn",
-                        f"{P} is using {rate:.1f} points an hour; at that rate {unused:.0f} points of its {to:g}% goal "
-                        f"are unused by {deadline}. The goal needs {need:.1f} an hour.",
-                        facts={**facts, "rule": "at the measured burn the plan ends the goal's deadline more than goal_short points under its target",
-                               "math": f"{to:g} - ({pct:.1f} + {rate:.2f} x {hours_left:.1f} h) = {unused:.1f} points unused; "
-                                       f"({to:g} - {pct:.1f}) / {hours_left:.1f} h = {need:.2f} pts/h needed",
-                               "thresholds": {"goal_short": [short, cfg.source("usage", "goal_short")]}},
-                        suggest="runwatch status")]
+        if in_grace(goal, now, grace):
+            return []
+        return [behind_finding(pool, "info", rate, unused, need, goal, now,
+                               {**facts, "rule": "at this machine's burn the plan ends the goal's deadline more than goal_short points under its target",
+                                "math": f"{to:g} - ({pct:.1f} + {rate:.2f} x {hours_left:.1f} h) = {unused:.1f} points unused; "
+                                        f"({to:g} - {pct:.1f}) / {hours_left:.1f} h = {need:.2f} pts/h needed",
+                                "thresholds": {"goal_short": [short, cfg.source("usage", "goal_short")],
+                                               "goal_grace": [grace, cfg.source("usage", "goal_grace")]}})]
     if rate > 0:
         h_to = (to - pct) / rate
         ahead = (hours_left - h_to) * 3600
         if ahead > early_min * 60:
-            hits = now + h_to * 3600
-            return [finding(f"goal.early:{pool}", "info",
-                            f"{P} reaches its {to:g}% goal at {local_day_hm(hits, now)} at {rate:.1f} points an hour, "
-                            f"{fmt_duration(ahead)} before the {deadline} deadline.",
-                            facts={**facts, "rule": "at the measured burn the plan reaches the goal's target more than goal_early minutes before its deadline",
+            return [early_finding(pool, rate, ahead, goal, now,
+                                  {**facts, "rule": "at this machine's burn the plan reaches the goal's target more than goal_early minutes before its deadline",
                                    "math": f"({to:g} - {pct:.1f}) / {rate:.2f} = {h_to:.1f} h to target; deadline in {hours_left:.1f} h",
                                    "thresholds": {"goal_early": [early_min, cfg.source("usage", "goal_early")]}})]
     return []

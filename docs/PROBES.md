@@ -25,8 +25,8 @@ Reads fail soft: an error becomes `probe.failed:<name>` (INFO, WARN after 3 in a
 | `usage.runout:<pool>` | CRIT | at this rate the plan hits 100% more than 60 min before its reset | `[usage] runout_margin` |
 | `usage.pace:<pool>` | WARN | burn over 1.5x the run's pace line for 20 min and the projection crosses the stop line before the run ends | `[usage] pace_factor` |
 | `usage.behind:<pool>` | INFO | more than 25% of the budget behind the hourly checkpoint (room to add lanes) | |
-| `goal.behind:<pool>` | WARN | spend goal: at the measured last-hour burn more than 10 points of the target are still unused at the goal's deadline | `[usage] goal_short` (10) |
-| `goal.early:<pool>` | INFO | spend goal: at the measured last-hour burn the target is reached more than 30 min before the deadline | `[usage] goal_early` (30 min) |
+| `goal.behind:<pool>` | WARN (INFO from local logs) | spend goal: run-planner's verdict is behind and more than 10 points of the target would be unused at the deadline, once the goal is 30 min old | `[usage] goal_short` (10), `goal_grace` (30 min) |
+| `goal.early:<pool>` | INFO | spend goal: run-planner's verdict is early by more than 30 min | `[usage] goal_early` (30 min) |
 | `goal.reached:<pool>` | INFO | spend goal: the pool is already at or past its target | |
 | `budget.no_new_work:<run>` | WARN | plan (or the 5h window, for a 5h budget) at the run's no-new-work line | run file |
 | `budget.stop:<run>` | CRIT | at the run's stop line | run file |
@@ -60,10 +60,18 @@ A pool can carry a spend goal from run-planner's `goals.ini` (`runplan goal POOL
 is active when `mode = spend`, `0 < to <= 100` and `by` is a future ISO time; anything else is no goal. With no
 active goal nothing changes. With one:
 
-- `usage.reserve:<pool>` uses the goal's floor, `100 - to` percent left (never fires at `to = 100`).
+- `usage.reserve:<pool>` keeps `min(reserve, 100 - to)` percent, never more than the reserve (nothing at `to = 100`).
 - `usage.rate:<pool>` and `usage.runout:<pool>` are not emitted: a fast burn is the plan.
-- `goal.behind` and `goal.early` need a measured burn rate, which only the `logs` probe has (the pool whose
-  probe is `claude`). Other pools get `goal.reached` only.
+- One judge. When `runplan usage --json` carries a verdict for the same goal (same `to` and deadline), the
+  watcher raises the findings from it, for every pool with a goal. Its burn comes from real plan readings, so
+  it counts other machines and cloud sessions. `goal_short` and `goal_early` are notification floors on top of
+  that verdict: `goal.behind` only past `goal_short` unused points, `goal.early` only past `goal_early` minutes.
+  `goal_grace` holds `goal.behind` back until the goal is that old (from its `set` time), since the owner
+  declares the sprint before the lanes start.
+- Without a planner verdict (no `runplan` on PATH) the `logs` probe judges the log pool (probe `claude`) from
+  this machine's last-hour burn. That rate misses other machines, so its `goal.behind` is INFO. Other pools then
+  get `goal.reached` only.
+- When the deadline passes, `goal.*` keys retire without a "back under the line" notice.
 - Everything else (stale readings, credits, the 5-hour window, spend, runs, named-run budgets) is unchanged.
 
 ## Command probes

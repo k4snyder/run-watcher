@@ -58,6 +58,8 @@ A pool may carry the owner's spend goal (`runwatch status` shows `goal T% used b
 - A fast burn is the plan, not a problem. `usage.rate` and `usage.runout` are off for that pool.
 - The thing to report is quota that will be left unused at the deadline (`goal.behind`, with the rate the
   goal needs); suggest adding lanes or work, not slowing down. `goal.early` and `goal.reached` are notes.
+- The verdict is run-planner's, from real plan readings. A `goal.behind` at INFO came from this machine's
+  logs only (no `runplan`); check `runplan usage` before calling the sprint behind.
 - Never recommend the brake for speed alone under a spend goal. Disk, memory, a stop line or a stuck lane
   still count.
 - Never declare, change or clear a goal yourself. That is the owner's

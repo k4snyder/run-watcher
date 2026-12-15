@@ -105,7 +105,8 @@ class Deduper:
             if a["absent"] >= CLEAR_AFTER_TICKS:
                 del self.active[key]
                 self.cleared[key] = {"at": now, "first": a["first"], "peak": a["peak"], "count": a.get("count", 1)}
-                if a["peak"] >= 1:
+                retire_at = a.get("retire_at")
+                if a["peak"] >= 1 and not (isinstance(retire_at, (int, float)) and now >= retire_at):
                     sentence = f"Back under the line: {a.get('sentence') or key}"
                     events.append({"state": "CLEAR", "peak": a["peak"],
                                    "finding": {"key": key, "severity": SEV_NAME[a["sev"]].lower(),
@@ -114,6 +115,8 @@ class Deduper:
             del self.cleared[key]
         for key, f in seen.items():
             self.active[key].update(sentence=f["sentence"], suggest=f["suggest"], severity=f["severity"])
+            if f.get("retire_at") is not None:  # past this time the key retires quietly (a goal's deadline)
+                self.active[key]["retire_at"] = f["retire_at"]
         return events
 
     def end_event(self, sentence):

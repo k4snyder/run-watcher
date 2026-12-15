@@ -49,6 +49,7 @@ _SCHEMA = {
         "reserve": "pct",
         "goal_short": "pct",
         "goal_early": "nonneg",
+        "goal_grace": "nonneg",
     },
     "budget": {
         "no_new_work": "line",

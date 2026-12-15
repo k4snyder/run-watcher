@@ -5,6 +5,7 @@ probes, vendored from run-planner (MIT, the run-planner authors): `claude -p /us
 import configparser
 import datetime as dt
 import json
+import math
 import os
 import queue
 import re
@@ -16,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .. import cache_dir, runplan_home
 from ..alerts import finding
-from ..goals import active as goal_active, goal_for, load_goals
+from ..goals import active as goal_active, goal_for, judge_verdict, keep as goal_keep, load_goals, reached_finding, with_verdict
 from ..util import atomic_write, fmt_duration, local_day_hm, parse_reset, read_json
 
 MIN_PROBE_GAP_S = 300
@@ -281,6 +282,10 @@ def read_usage(ctx):
         last_ok = {}
     for name, st in states.items():
         for w in st.get("windows") or []:
+            rts = w.get("reset_ts")
+            if isinstance(rts, (int, float)) and not isinstance(rts, bool) and math.isfinite(rts) and rts > now:
+                w["reset_ts"] = float(rts)  # run-planner's own reset time: keep it rather than re-parse its text
+                continue
             try:
                 w["reset_ts"] = parse_reset(w.get("reset"), now)
             except (ValueError, OverflowError, TypeError):
@@ -297,7 +302,7 @@ def read_usage(ctx):
     for name, st in states.items():
         g = goal_for(goals, name)
         if g:
-            st["goal"] = g
+            st["goal"] = with_verdict(g, st.get("goal") if st.get("via") == "runplan" else None)
         else:
             st.pop("goal", None)
     return states
@@ -419,8 +424,11 @@ def judge(states, ctx):
         goal = goal_active(st.get("goal"), now)
         reserve_src = ctx.get("pools_src", "default")
         if goal:
-            reserve, reserve_src = 100.0 - goal["to"], "spend goal (100 - to)"
-            out.extend(_goal_reached(name, st, goal, now))
+            reserve, reserve_src = goal_keep(reserve, goal), "spend goal: min(reserve, 100 - to)"
+            if goal.get("verdict") == "runplan":
+                out.extend(judge_verdict(name, st, goal, cfg, now))
+            else:
+                out.extend(_goal_reached(name, st, goal, now))
         if "failed" in (st.get("warn") or ""):
             out.append(finding(f"probe.failed:usage.{name}", "info", f"Could not read {name} usage ({st['warn']}).",
                                facts={"inputs": {"warn": st["warn"]}}))
@@ -490,16 +498,7 @@ def _goal_reached(name, st, goal, now):
     u = pool_used(st, "weekly")
     if not u or u["used"] < goal["to"]:
         return []
-    return [goal_reached_finding(name, u["used"], goal, now, "plan reading")]
-
-
-def goal_reached_finding(name, used, goal, now, basis):
-    return finding(f"goal.reached:{name}", "info",
-                   f"{name.capitalize()} is at {used:.0f}% used, at or past its {goal['to']:g}% spend goal "
-                   f"(deadline {local_day_hm(goal['by_ts'], now)}).",
-                   facts={"rule": "pool at or past its spend goal's target",
-                          "inputs": {"used": f"{used:g}% ({basis})", "goal": f"spend to {goal['to']:g}% by {goal['by']}"},
-                          "notes": ["The goal is the owner's (runplan goal); the watcher never sets one."]})
+    return [reached_finding(name, u["used"], goal, now, "plan reading")]
 
 
 def _probe_key(name, st, pools):

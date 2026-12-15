@@ -12,6 +12,7 @@ from helpers import NOW, TMP, FakeRun, fresh_state
 
 import test_usage as TU
 from runwatch import cli, goals
+from runwatch.alerts import Deduper
 from runwatch.config import Config
 from runwatch.probes import ledger as L
 from runwatch.probes import usage as U
@@ -31,9 +32,12 @@ def section(pool="claude", mode="spend", to="100", by_h=10.0):
             f"owner_said = use it before the reset\n")
 
 
-def goal(to=100.0, by_h=10.0):
-    return {"mode": "spend", "to": float(to), "by": iso_utc(NOW + by_h * 3600), "by_ts": NOW + by_h * 3600,
-            "set": "", "owner_said": ""}
+def goal(to=100.0, by_h=10.0, set_h=None, **verdict):
+    g = {"mode": "spend", "to": float(to), "by": iso_utc(NOW + by_h * 3600), "by_ts": NOW + by_h * 3600,
+         "set": iso_utc(NOW + set_h * 3600) if set_h is not None else "", "owner_said": ""}
+    if verdict:
+        g.update({k: None for k in goals.VERDICT_KEYS}, verdict="runplan", **verdict)
+    return g
 
 
 class GoalFile(unittest.TestCase):
@@ -48,7 +52,16 @@ class GoalFile(unittest.TestCase):
         g = goals.load_goals(NOW)["claude"]
         self.assertEqual((g["mode"], g["to"], g["by_ts"]), ("spend", 90.0, NOW + 5 * 3600))
         self.assertEqual(g["owner_said"], "use it before the reset")
-        self.assertIs(goals.goal_for({"claude": g}, "Claude"), g)
+        self.assertIs(goals.goal_for({"claude": g}, "claude"), g)
+        self.assertIsNone(goals.goal_for({"claude": g}, "Claude"))  # exact names, as run-planner
+
+    def test_missing_to_means_100_and_default_section_does_not_leak(self):
+        by = iso_utc(NOW + 3600)
+        write_goals(f"[DEFAULT]\nmode = spend\nto = 50\nby = {by}\n\n[claude]\nmode = spend\nby = {by}\n\n[codex]\nowner_said = x\n")
+        g = goals.load_goals(NOW)
+        self.assertEqual(g["claude"]["to"], 100.0)
+        self.assertNotIn("codex", g)  # [DEFAULT] is an ordinary section for run-planner, so it gives codex nothing
+        self.assertEqual(g["DEFAULT"]["to"], 50.0)
 
     def test_expired_is_no_goal(self):
         write_goals(section("claude", by_h=-1))
@@ -58,7 +71,7 @@ class GoalFile(unittest.TestCase):
     def test_malformed_values_are_no_goal(self):
         bad = [section("a", mode="save"), section("b", to="0"), section("c", to="150"), section("d", to="nan"),
                section("e", to="lots"), section("f", by_h="next tuesday"), "[g]\nmode = spend\nto = 50\n",
-               section("h", to="inf"), section("i", to="-5")]
+               section("h", to="inf"), section("i", to="-5"), section("j", to="90%")]
         write_goals("\n".join(bad) + section("ok", to="40"))
         self.assertEqual(list(goals.load_goals(NOW)), ["ok"])
 
@@ -85,13 +98,16 @@ class UsageUnderGoal(unittest.TestCase):
     def keys(self, states, **kw):
         return [f["key"] for f in U.judge(states, TU.ctx_for(**kw))]
 
-    def test_reserve_uses_goal_floor(self):
-        f = {x["key"]: x for x in U.judge({"codex": self.st(35, goal(to=60))}, TU.ctx_for())}
-        self.assertEqual(sorted(f), ["goal.reached:codex", "usage.reserve:codex"])  # floor 40; 65% used is past 60
-        self.assertEqual(f["usage.reserve:codex"]["facts"]["thresholds"]["reserve"][0], 40.0)
-        self.assertIn("under its 40% reserve", f["usage.reserve:codex"]["sentence"])
-        self.assertEqual(self.keys({"codex": self.st(45, goal(to=60))}), [])
-        self.assertEqual(self.keys({"codex": self.st(14, goal(to=60))}), ["goal.reached:codex", "usage.reserve:codex"])
+    def test_reserve_is_min_of_reserve_and_goal_floor(self):
+        self.assertEqual(self.keys({"codex": self.st(45, goal(to=50))}), ["goal.reached:codex"])  # keep min(15, 50) = 15: no reserve WARN
+        self.assertEqual(self.keys({"codex": self.st(35, goal(to=60))}), ["goal.reached:codex"])
+        f = {x["key"]: x for x in U.judge({"codex": self.st(10, goal(to=60))}, TU.ctx_for())}
+        self.assertEqual(sorted(f), ["goal.reached:codex", "usage.reserve:codex"])
+        self.assertEqual(f["usage.reserve:codex"]["facts"]["thresholds"]["reserve"][0], 15.0)
+        f = {x["key"]: x for x in U.judge({"codex": self.st(8, goal(to=95))}, TU.ctx_for())}
+        self.assertEqual(sorted(f), [])  # keep min(15, 5) = 5; 8 left is above it, 92% used is under 95
+        f = {x["key"]: x for x in U.judge({"codex": self.st(4, goal(to=95))}, TU.ctx_for())}
+        self.assertIn("under its 5% reserve", f["usage.reserve:codex"]["sentence"])
         self.assertEqual(self.keys({"codex": self.st(10)}), ["usage.reserve:codex"])  # no goal: the 15% reserve
         f = U.judge({"codex": self.st(1, goal(to=100))}, TU.ctx_for())
         self.assertEqual([x["key"] for x in f], [])  # to = 100: the reserve never fires
@@ -160,11 +176,12 @@ class LedgerUnderGoal(unittest.TestCase):
         s = f["goal.early:claude"]["sentence"]
         self.assertRegex(s, r"^Claude reaches its 100% goal at .+ at \d\.\d points an hour, \d+ h \d+ m before the .+ deadline\.$")
 
-    def test_behind(self):
+    def test_behind_fallback_is_info(self):
         f, a = self.judged(2.0, 28.0, goal(to=100, by_h=10))
         self.assertEqual(list(f), ["goal.behind:claude"])
         x = f["goal.behind:claude"]
-        self.assertEqual(x["severity"], "warn")
+        self.assertEqual(x["severity"], "info")  # this machine's logs only: never a WARN
+        self.assertTrue(any("this machine's logs only" in n for n in x["facts"]["notes"]))
         self.assertRegex(x["sentence"], r"^Claude is using [12]\.\d points an hour; at that rate (4\d|5\d) points of its 100% goal "
                                         r"are unused by .+\. The goal needs 7\.\d an hour\.$")
         self.assertLessEqual(len(x["sentence"]), 160)
@@ -175,6 +192,18 @@ class LedgerUnderGoal(unittest.TestCase):
         self.assertNotIn("goal.behind:claude", f2)
         f3, _ = self.judged(4.0, 46.0, goal(to=100, by_h=10), cfg_text="[usage]\ngoal_short = 5\n")
         self.assertIn("goal.behind:claude", f3)
+
+    def test_fallback_grace(self):
+        f, _ = self.judged(2.0, 28.0, goal(to=100, by_h=10, set_h=-0.25))  # declared 15 min ago
+        self.assertEqual(f, {})
+        f, _ = self.judged(2.0, 28.0, goal(to=100, by_h=10, set_h=-0.6))
+        self.assertIn("goal.behind:claude", f)
+
+    def test_planner_verdict_is_the_one_judge(self):
+        g = goal(to=100, by_h=10, status="behind", rate_hr=1.0, rate_span_s=7200, unused=50.0, needed_hr=6.0, to_spend=60.0)
+        reading = {"usage": {"claude": {"left": 40.0, "windows": [], "at": NOW, "goal": g}}}
+        f, _ = self.judged(9.0, 41.0, g, readings=reading)
+        self.assertEqual(f, {})  # no ledger goal findings, and still no usage.rate / usage.runout
 
     def test_on_pace_is_quiet(self):
         f, _ = self.judged(5.0, 45.0, goal(to=100, by_h=10))  # ~50 now + 5 x 10 h = 100 at the deadline
@@ -209,9 +238,112 @@ class LedgerUnderGoal(unittest.TestCase):
             GOALS.unlink()
 
 
+class PlannerVerdict(unittest.TestCase):
+    """Findings from run-planner's verdict, for any pool with a goal (here not the log pool)."""
+
+    def st(self, left, g):
+        return {"left": left, "credits": None, "source": "codex", "warn": "", "installed": True, "via": "runplan",
+                "windows": [{"label": "weekly", "left": left, "reset_ts": NOW + 86400}], "at": NOW, "last_ok": NOW, "goal": g}
+
+    def judge(self, left, g, **kw):
+        return {x["key"]: x for x in U.judge({"codex": self.st(left, g)}, TU.ctx_for(**kw))}
+
+    def test_behind_warns_past_goal_short(self):
+        f = self.judge(60, goal(to=100, by_h=10, status="behind", rate_hr=2.0, rate_span_s=5400, unused=40.0, needed_hr=6.0, to_spend=60.0))
+        x = f["goal.behind:codex"]
+        self.assertEqual((list(f), x["severity"]), (["goal.behind:codex"], "warn"))
+        self.assertRegex(x["sentence"], r"^Codex is using 2\.0 points an hour; at that rate 40 points of its 100% goal are unused by .+\. "
+                                        r"The goal needs 6\.0 an hour\.$")
+        self.assertIn("run-planner", x["facts"]["inputs"]["burn"])
+        self.assertIn("1 h 30 m", x["facts"]["inputs"]["burn"])
+        self.assertEqual(x["retire_at"], NOW + 10 * 3600)
+        small = goal(to=100, by_h=10, status="behind", rate_hr=5.0, rate_span_s=5400, unused=8.0, needed_hr=6.0, to_spend=60.0)
+        self.assertEqual(self.judge(60, small), {})  # under goal_short: the planner says behind, the watcher stays quiet
+
+    def test_grace_period(self):
+        mk = lambda set_h: goal(to=100, by_h=10, set_h=set_h, status="behind", rate_hr=0.0, rate_span_s=3600,  # noqa: E731
+                                unused=60.0, needed_hr=6.0, to_spend=60.0)
+        self.assertEqual(self.judge(60, mk(-0.2)), {})
+        self.assertIn("goal.behind:codex", self.judge(60, mk(-0.6)))
+        self.assertEqual(self.judge(60, mk(-0.6), cfg_text="[usage]\ngoal_grace = 60\n"), {})
+        g = mk(None)
+        g["set"] = "sometime"
+        self.assertIn("goal.behind:codex", self.judge(60, g))  # an unreadable set: no grace
+
+    def test_early_and_reached_and_on_pace(self):
+        f = self.judge(60, goal(to=100, by_h=10, status="early", rate_hr=12.0, rate_span_s=3600, early_s=5 * 3600, needed_hr=6.0, to_spend=60.0))
+        x = f["goal.early:codex"]
+        self.assertEqual(x["severity"], "info")
+        self.assertRegex(x["sentence"], r"^Codex reaches its 100% goal at .+ at 12\.0 points an hour, 5 h before the .+ deadline\.$")
+        f = self.judge(60, goal(to=100, by_h=10, status="early", rate_hr=6.3, rate_span_s=3600, early_s=20 * 60, needed_hr=6.0, to_spend=60.0))
+        self.assertEqual(f, {})  # under goal_early
+        f = self.judge(8, goal(to=95, by_h=10, status="reached", to_spend=0.0))
+        self.assertEqual(list(f), ["goal.reached:codex"])
+        self.assertIn("92% used", f["goal.reached:codex"]["sentence"])
+        self.assertEqual(self.judge(60, goal(to=100, by_h=10, status="on pace", rate_hr=6.0, rate_span_s=3600, needed_hr=6.0)), {})
+        self.assertEqual(self.judge(60, goal(to=100, by_h=10, status="unknown", needed_hr=6.0)), {})
+
+    def test_deadline_retires_quietly(self):
+        d = Deduper()
+        g = goal(to=100, by_h=1, status="behind", rate_hr=1.0, rate_span_s=3600, unused=40.0, needed_hr=41.0, to_spend=41.0)
+        found = list(U.judge({"codex": self.st(59, g)}, TU.ctx_for()))
+        self.assertEqual([e["state"] for e in d.process(found, NOW)], ["NEW"])
+        later = NOW + 3600 + 60
+        self.assertEqual(d.process([], later) + d.process([], later + 60), [])  # past the deadline: no "back under the line"
+        self.assertNotIn("goal.behind:codex", d.active)
+        d = Deduper()
+        d.process(found, NOW)
+        ev = d.process([], NOW + 60) + d.process([], NOW + 120)
+        self.assertEqual([e["state"] for e in ev], ["CLEAR"])  # before the deadline it clears as usual
+
+
+class ReadUsagePlannerShape(unittest.TestCase):
+    """read_usage with runplan 0.3.0's JSON: a goal object with a verdict, goal null, windows with reset_ts."""
+
+    def setUp(self):
+        fresh_state()
+        if GOALS.exists():
+            GOALS.unlink()
+
+    tearDown = setUp
+
+    def read(self, states):
+        ctx = TU.ctx_for(cfg_text="[usage]\ncodex_logs = /nonexistent\n")
+        ctx["runner"] = FakeRun({"/usr/bin/runplan usage": json.dumps(states)})
+        return U.read_usage(ctx)
+
+    def test_verdict_kept_when_goal_matches(self):
+        write_goals(section("codex", to="100", by_h=10) + section("claude", to="80", by_h=10))
+        pg = {"mode": "spend", "to": 100.0, "by": iso_utc(NOW + 36000), "by_ts": NOW + 36000, "by_text": "22:00", "set": "", "owner_said": "",
+              "status": "behind", "to_spend": 60.0, "needed_hr": 6.0, "rate_hr": 2.0, "rate_span_s": 5400, "unused": 40.0, "early_s": None}
+        other = dict(pg, to=90.0)  # the planner judged a different goal: its verdict is not used
+        states = {"codex": {"left": 60.0, "credits": None, "source": "codex", "warn": "", "installed": True, "goal": pg,
+                            "windows": [{"label": "weekly", "left": 60.0, "reset": "resets 4pm", "reset_ts": NOW + 5000}]},
+                  "claude": {"left": 50.0, "credits": None, "source": "claude", "warn": "", "installed": True, "goal": other,
+                             "windows": [{"label": "week", "left": 50.0, "reset": "resets in 2d 3h", "reset_ts": NOW - 10}]},
+                  "gemini": {"left": 70.0, "credits": None, "source": "agy", "warn": "", "installed": True, "goal": None, "windows": []}}
+        st = self.read(states)
+        self.assertEqual(st["codex"]["goal"]["verdict"], "runplan")
+        self.assertEqual(st["codex"]["goal"]["status"], "behind")
+        self.assertNotIn("verdict", st["claude"]["goal"])
+        self.assertEqual(st["claude"]["goal"]["to"], 80.0)
+        self.assertNotIn("goal", st["gemini"])
+        self.assertEqual(st["codex"]["windows"][0]["reset_ts"], NOW + 5000)  # the planner's own reset kept
+        self.assertEqual(st["claude"]["windows"][0]["reset_ts"], NOW + 2 * 86400 + 3 * 3600)  # past: re-parsed
+        keys = [f["key"] for f in U.judge(st, TU.ctx_for())]
+        self.assertIn("goal.behind:codex", keys)
+        self.assertFalse([k for k in keys if k.startswith("goal.") and k.endswith(":claude")])
+
+    def test_planner_goal_without_file_is_ignored(self):
+        pg = {"mode": "spend", "to": 100.0, "by_ts": NOW + 36000, "status": "behind", "unused": 40.0, "rate_hr": 1.0, "needed_hr": 6.0}
+        st = self.read({"codex": {"left": 60.0, "installed": True, "goal": pg, "windows": []}})
+        self.assertNotIn("goal", st["codex"])
+
+
 class ConfigAndStatus(unittest.TestCase):
     def test_config_keys_accepted(self):
-        self.assertEqual(Config(text="[usage]\ngoal_short = 5\ngoal_early = 45\n").validate(), [])
+        self.assertEqual(Config(text="[usage]\ngoal_short = 5\ngoal_early = 45\ngoal_grace = 0\n").validate(), [])
+        self.assertEqual(Config(text="").num("usage", "goal_grace"), 30.0)
         self.assertEqual(Config(text="").num("usage", "goal_short"), 10.0)
         self.assertEqual(Config(text="").num("usage", "goal_early"), 30.0)
 
