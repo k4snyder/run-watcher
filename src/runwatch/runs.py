@@ -1,4 +1,4 @@
-"""Runs: a named budget for one run (runs/<name>.ini), started, listed, shown and ended."""
+"""Runs: one run's file (runs/<name>.ini), with a named budget or watch only, started, listed, shown and ended."""
 import configparser
 import datetime as dt
 import json
@@ -10,11 +10,12 @@ from pathlib import Path
 from . import state_dir
 from .brake import valid_name
 from .pace import line_rate, lines, render_budget
-from .util import atomic_write, iso_utc, local_hm, parse_iso, parse_minutes, parse_reset
+from .util import atomic_write, fmt_duration, iso_utc, local_hm, parse_iso, parse_minutes, parse_reset
 
 BUDGET_RX = re.compile(r"([A-Za-z0-9_.-]+):(\+)?(\d+(?:\.\d+)?)(%)?$")
 _REL_DUR_RX = re.compile(r"^\+?\s*(?:\d+(?:\.\d+)?\s*[dhms]\s*)+$", re.I)
 MIN_RATE_SECONDS = 300
+STILL_WATCHED = "lanes, worktrees, PIDs and the brake are still watched"
 
 
 class RunError(SystemExit):
@@ -71,6 +72,13 @@ def parse_until(s, now, reset_ts=None):
     return ts
 
 
+def watch_only_line(run, now=None):
+    """What `run start` prints for a run that was opened without a budget."""
+    now = time.time() if now is None else now
+    return (f"watch only until {local_hm(run['until_ts'])} ({fmt_duration(run['until_ts'] - now)}): "
+            f"no budget, so no pace line; {STILL_WATCHED}")
+
+
 def reserve_warnings(run):
     """Return warning lines for any budget whose target breaches its plan reserve (100 - target < reserve)."""
     out = []
@@ -93,21 +101,30 @@ def _list(v):
 
 def start_run(name, budgets, until, readings, now=None, window="weekly", no_new_work="90%", stop="100%",
               plan=None, plan_pools=None, worktrees=(), lanes=(), workflow="", pids=(), reserves=None, force=False):
-    """readings: {pool: {"used": pct, "reset_ts": ts|None}}. Writes runs/<name>.ini and returns the run."""
+    """readings: {pool: {"used": pct, "reset_ts": ts|None}}. Writes runs/<name>.ini and returns the run.
+
+    With no budgets the run is watch only and needs an explicit end time: there is no pool to take a reset from."""
     now = time.time() if now is None else now
     if not valid_name(name) or name == "all":
         raise RunError(f"run: bad name {name!r} (letters, digits, _ . -, up to 40)")
     p = run_path(name)
     if p.exists() and not force:
         raise RunError(f"run: {name} is already open; `runwatch run end {name}` first")
+    budgets = list(budgets or [])
+    until_max = now
     if not budgets:
-        raise RunError("run: give at least one --budget POOL:+POINTS")
+        if not (until or "").strip():
+            raise RunError("run: with no --budget, pass --until HH:MM, +6h or an ISO time")
+        if until.strip() == "reset":
+            raise RunError("run: --until reset needs a --budget pool; with no --budget, pass --until HH:MM, +6h or an ISO time")
+        until_max = parse_until(until, now, None)
+        if until_max <= now:
+            raise RunError(f"run: --until {until.strip()} is already past; a watch-only run needs an end time ahead")
     cp = configparser.ConfigParser(interpolation=None)
     cp["run"] = {"name": name, "started": iso_utc(now), "started_ts": f"{now:.0f}", "window": window,
                  "workflow": workflow or "", "plan": str(plan or ""), "pools": ", ".join(plan_pools or []),
                  "worktrees": "\n".join(str(Path(w).expanduser()) for w in worktrees),
                  "lanes": "\n".join(lanes), "pids": ", ".join(str(x) for x in pids)}
-    until_max = now
     for spec in budgets:
         pool, how, val = parse_budget_arg(spec)
         r = (readings or {}).get(pool)
@@ -187,13 +204,14 @@ def describe(run, now=None):
     head = f"{run['name']} · started {local_hm(run['started_ts'])} · until {local_hm(run['until_ts'])}"
     left = run["until_ts"] - now
     if left > 0:
-        from .util import fmt_duration
         head += f" ({fmt_duration(left)} left)"
     else:
         head += " (past its end)"
     out = [head]
     for pool, b in run["budgets"].items():
         out += render_budget(pool, b, b.get("reserve"))
+    if not run["budgets"]:
+        out.append(f"budget: none (watch only); {STILL_WATCHED}")
     for w in reserve_warnings(run):
         out.append(w)
     if run["worktrees"]:
@@ -232,6 +250,8 @@ def end_run(name, readings=None, now=None):
 
 def end_lines(run, summary):
     out = [f"{run['name']} ended"]
+    if not run.get("budgets"):
+        out.append("no budget (watch only), so there is no target to compare")
     for s in summary:
         if s.get("actual") is None:
             out.append(f"{s['pool']}: target {s['target']:.0f}%, actual unknown (no reading); line {s['line_pts_h']} points/hour")

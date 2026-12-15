@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -231,6 +232,114 @@ class RunsTests(unittest.TestCase):
             runs.start_run("n", ["claude:5%"], "21:00", {"claude": {"used": 8}}, now=NOW)
         with self.assertRaises(runs.RunError):
             runs.start_run("all", ["claude:+5"], "21:00", {"claude": {"used": 8}}, now=NOW)
+
+    def test_watch_only_run_needs_no_budget(self):
+        r = runs.start_run("watch", [], "+2h", {}, now=NOW, lanes=["/tmp/lanes/*.json"], workflow="wf_2", pids=[7])
+        self.assertEqual(r["budgets"], {})
+        self.assertEqual(r["until_ts"], NOW + 2 * 3600)
+        self.assertEqual((r["lanes"], r["workflow"], r["pids"], r["warnings"]), (["/tmp/lanes/*.json"], "wf_2", [7], []))
+        self.assertEqual(runs.load_run("watch"), r)
+        self.assertEqual([(x["name"], x["budgets"]) for x in runs.list_runs()], [("watch", {})])
+        self.assertTrue(runs.watch_only_line(r, now=NOW).startswith("watch only until "))
+        self.assertIn("(2 h): no budget, so no pace line", runs.watch_only_line(r, now=NOW))
+        desc = runs.describe(r, now=NOW)
+        self.assertIn("(2 h left)", desc[0])
+        self.assertEqual(desc[1], "budget: none (watch only); lanes, worktrees, PIDs and the brake are still watched")
+        run, summary, dest = runs.end_run("watch", {}, now=NOW + 3600)
+        self.assertEqual(summary, [])
+        self.assertTrue(dest.exists())
+        self.assertEqual(json.loads(dest.with_suffix(".json").read_text(encoding="utf-8"))["summary"], [])
+        self.assertEqual(runs.end_lines(run, summary),
+                         ["watch ended", "no budget (watch only), so there is no target to compare"])
+        self.assertEqual(runs.list_runs(), [])
+
+    def test_watch_only_run_needs_an_end_time_ahead(self):
+        for until in ("", "  ", None):
+            with self.assertRaises(runs.RunError) as cm:
+                runs.start_run("watch", [], until, {}, now=NOW)
+            self.assertEqual(str(cm.exception), "run: with no --budget, pass --until HH:MM, +6h or an ISO time")
+        with self.assertRaises(runs.RunError) as cm:
+            runs.start_run("watch", [], "reset", {}, now=NOW)
+        self.assertEqual(str(cm.exception),
+                         "run: --until reset needs a --budget pool; with no --budget, pass --until HH:MM, +6h or an ISO time")
+        with self.assertRaises(runs.RunError) as cm:
+            runs.start_run("watch", [], "2026-12-08T10:00:00Z", {}, now=NOW)
+        self.assertIn("already past", str(cm.exception))
+        self.assertEqual(runs.list_runs(), [])
+        # With a budget nothing changes: it still needs a reading for its pool.
+        with self.assertRaises(runs.RunError) as cm:
+            runs.start_run("night", ["claude:+5"], "reset", {}, now=NOW)
+        self.assertIn("no reading for claude", str(cm.exception))
+
+    def watched_lane(self, mtime=None):
+        """A plain-text lane file in its own folder; returns the --lane glob that finds it."""
+        lanes = TMP / "watch-lanes"
+        self.addCleanup(shutil.rmtree, lanes, ignore_errors=True)
+        lanes.mkdir(parents=True, exist_ok=True)
+        out = lanes / "build.out"
+        out.write_text("still going", encoding="utf-8")
+        if mtime is not None:
+            os.utime(out, (mtime, mtime))
+        return str(lanes / "*.out")
+
+    def test_watch_only_run_is_still_watched_and_has_no_budget_findings(self):
+        from runwatch.probes import ledger, run_health, usage
+        runs.start_run("watch", [], "+6h", {}, now=NOW - 3600, workflow="wf_watch",
+                       lanes=[self.watched_lane(mtime=NOW - 15 * 60)])
+        ctx = {"cfg": Config(text=""), "now": NOW, "runs": runs.list_runs(), "run": None, "active": True,
+               "pools": {"claude": {"probe": "claude", "type": "", "windows": [], "reserve": 15.0, "min_credits": None}},
+               "pools_src": "test", "brake_dir": TMP / "state" / "brake", "state": {}, "readings": {}}
+        st = {"left": 60.0, "credits": None, "source": "claude", "warn": "", "installed": True, "at": NOW, "last_ok": NOW,
+              "windows": [{"label": "5h", "left": 70.0, "reset_ts": NOW + 3600},
+                          {"label": "week", "left": 60.0, "reset_ts": NOW + 86400}]}
+        self.assertEqual(usage.judge({"claude": st}, ctx), [])
+        a = ledger.assess(ledger.Ledger(), ledger.to_dt(NOW))
+        # No budget lines to judge. The run's agents and lanes are still watched: no agent has written
+        # for an hour, and the lane has been quiet for 15 minutes.
+        self.assertEqual([f["key"] for f in ledger.judge(a, ctx)], ["runs.agent_quiet:watch"])
+        self.assertEqual([f["key"] for f in run_health.judge_lanes(run_health.read_lanes(ctx), ctx)],
+                         ["runs.lane_quiet:build"])
+
+    def test_cli_watch_only_run(self):
+        bin_ = [sys.executable, str(ROOT / "bin" / "runwatch")]
+        env = dict(os.environ)
+
+        def run(*a):
+            return subprocess.run(bin_ + list(a), env=env, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+        r = run("run", "start", "watch")
+        self.assertEqual(r.returncode, 2)
+        # The last line: a first run also says on stderr that it made the config from the example.
+        self.assertEqual(r.stderr.strip().splitlines()[-1], "run: with no --budget, pass --until HH:MM, +6h or an ISO time")
+        self.assertEqual(r.stdout, "")
+        r = run("run", "start", "watch", "--until", "reset")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--until reset needs a --budget pool", r.stderr)
+        # A budget still ends at its pool's reset when --until is left out (a typed reading has no reset time).
+        r = run("run", "start", "night", "--budget", "claude:+5", "--reading", "claude:8")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--until reset needs a reading with a reset time", r.stderr)
+        r = run("run", "start", "watch", "--until", "+2h", "--lane", self.watched_lane())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("run watch started; file ", r.stdout)
+        self.assertIn("(2 h): no budget, so no pace line; lanes, worktrees, PIDs and the brake are still watched", r.stdout)
+        self.assertNotIn("checkpoints", r.stdout)
+        self.assertIn("`runwatch brake check watch`", r.stdout)
+        self.assertEqual(run("brake", "check", "watch").returncode, 0)
+        self.assertIn("budget: none (watch only)", run("run", "show", "watch").stdout)
+        self.assertEqual(json.loads(run("run", "show", "watch", "--json").stdout)["budgets"], {})
+        st = run("status", "--only", "runs")
+        self.assertEqual(st.returncode, 0, st.stderr)
+        self.assertIn(" left) · watch only", st.stdout)
+        self.assertNotIn("· budget", st.stdout)
+        self.assertIn("1 lane writing", st.stdout)
+        js = json.loads(run("status", "--only", "runs", "--json").stdout)
+        self.assertEqual((js["runs"], js["findings"]), (["watch"], []))
+        end = run("run", "end", "watch")
+        self.assertEqual(end.returncode, 0, end.stderr)
+        self.assertIn("no budget (watch only), so there is no target to compare", end.stdout)
+        self.assertIn("archived ", end.stdout)
+        self.assertEqual(run("run", "list").stdout.strip(), "no open runs")
 
     def test_cli_run_and_brake_exit_codes(self):
         bin_ = [sys.executable, str(ROOT / "bin" / "runwatch")]
