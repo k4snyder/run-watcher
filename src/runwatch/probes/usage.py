@@ -5,6 +5,7 @@ probes, vendored from run-planner (MIT, the run-planner authors): `claude -p /us
 import configparser
 import datetime as dt
 import json
+import math
 import os
 import queue
 import re
@@ -16,6 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .. import cache_dir, runplan_home
 from ..alerts import finding
+from ..goals import (active as goal_active, goal_for, judge_verdict, judged_by_planner, keep as goal_keep, load_goals,
+                     reached_finding, with_verdict)
 from ..util import atomic_write, fmt_duration, local_day_hm, parse_reset, read_json
 
 MIN_PROBE_GAP_S = 300
@@ -280,6 +283,10 @@ def read_usage(ctx):
         last_ok = {}
     for name, st in states.items():
         for w in st.get("windows") or []:
+            rts = w.get("reset_ts")
+            if isinstance(rts, (int, float)) and not isinstance(rts, bool) and math.isfinite(rts) and rts > now:
+                w["reset_ts"] = float(rts)  # run-planner's own reset time: keep it rather than re-parse its text
+                continue
             try:
                 w["reset_ts"] = parse_reset(w.get("reset"), now)
             except (ValueError, OverflowError, TypeError):
@@ -292,6 +299,13 @@ def read_usage(ctx):
         atomic_write(cache_dir() / "usage-last.json", json.dumps(last_ok))
     except OSError:
         pass
+    goals = load_goals(now)
+    for name, st in states.items():
+        g = goal_for(goals, name)
+        if g:
+            st["goal"] = with_verdict(g, st.get("goal") if st.get("via") == "runplan" else None)
+        else:
+            st.pop("goal", None)
     return states
 
 
@@ -408,6 +422,14 @@ def judge(states, ctx):
             continue
         p = pools.get(name, {})
         reserve = p.get("reserve", cfg.num("usage", "reserve", 15))
+        goal = goal_active(st.get("goal"), now)
+        reserve_src = ctx.get("pools_src", "default")
+        if goal:
+            reserve, reserve_src = goal_keep(reserve, goal), "spend goal: min(reserve, 100 - to)"
+            if judged_by_planner(goal):
+                out.extend(judge_verdict(name, st, goal, cfg, now))
+            else:  # no verdict, or an unknown one: the pool's own reading (and, for the log pool, the log ledger)
+                out.extend(_goal_reached(name, st, goal, now))
         if "failed" in (st.get("warn") or ""):
             out.append(finding(f"probe.failed:usage.{name}", "info", f"Could not read {name} usage ({st['warn']}).",
                                facts={"inputs": {"warn": st["warn"]}}))
@@ -427,7 +449,7 @@ def judge(states, ctx):
                     out.append(finding(f"usage.reserve:{name}", "warn",
                                        f"{name.capitalize()} {w['label']} has {w['left']:.0f}% left, under its {reserve:.0f}% reserve.",
                                        facts={"rule": "a plan window below the pool's reserve",
-                                              "thresholds": {"reserve": [reserve, ctx.get("pools_src", "default")]},
+                                              "thresholds": {"reserve": [reserve, reserve_src]},
                                               "inputs": {w["label"]: f"{w['left']}% left"}},
                                        suggest=f"runplan usage --fresh"))
                     break
@@ -472,6 +494,14 @@ def judge(states, ctx):
                 out.append(finding(f"usage.stale:{name}", "info", f"The manual {name} budget is {age} days old.",
                                    suggest=f"runplan budget {name} <percent left>"))
     return out
+
+
+def _goal_reached(name, st, goal, now):
+    """goal.reached from the pool's own reading (the weekly window, else its single budget)."""
+    u = pool_used(st, "weekly")
+    if not u or u["used"] < goal["to"]:
+        return []
+    return [reached_finding(name, u["used"], goal, now, "plan reading")]
 
 
 def _probe_key(name, st, pools):
@@ -529,6 +559,9 @@ def summary(states, ctx):
         if on_credits(st):
             cr = st.get("credits")
             txt += f", on credits ({fmt_credits(cr)})"
+        g = goal_active(st.get("goal"), ctx["now"])
+        if g:
+            txt += f", goal {g['to']:g}% used by {local_day_hm(g['by_ts'], ctx['now'])}"
         parts.append(f"{name} {txt}")
     return [("usage", " · ".join(parts))] if parts else []
 

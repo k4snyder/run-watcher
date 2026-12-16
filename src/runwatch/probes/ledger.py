@@ -6,7 +6,8 @@ price ratios (input 1, cache write 5 min 1.25, 1 h 2, cache read 0.1, output 5; 
 Units per plan point are calibrated from two real readings 3+ points apart within 12 h (default 6.9 M, bounded to a
 factor of 3). The plan now = the newest real reading + points estimated since.
 
-Judges here: usage.rate, usage.runout, usage.pace, usage.behind, budget.no_new_work, budget.stop (usage);
+Judges here: usage.rate, usage.runout, usage.pace, usage.behind, budget.no_new_work, budget.stop, goal.behind,
+goal.early, goal.reached (usage);
 spend.reload_share, spend.idle_big, spend.context (spend); runs.agent_quiet, runs.brake_ignored (runs).
 """
 import datetime as dt
@@ -18,6 +19,8 @@ from pathlib import Path
 
 from ..alerts import finding
 from ..brake import applies as brakes_applying
+from ..goals import (LOG_SPAN_S, active as goal_active, behind_finding, behind_held, early_finding, goal_for,
+                     judged_by_planner, load_goals, reached_finding)
 from ..pace import expected_at, line_rate, lines
 from ..util import fmt_duration, local_day_hm
 
@@ -370,6 +373,9 @@ def read_ledger(ctx):
                idle_ctx=cfg.num("spend", "idle_ctx_k", 200) * 1000, list_ctx=cfg.num("spend", "context_list_k", 400) * 1000)
     a["pool"] = pool
     a["root"] = str(root)
+    g = goal_for(load_goals(now), pool)
+    if g:
+        a["goal"] = g
     a["brakes"] = {}
     for run in ctx.get("runs") or []:  # reads stay here so judge() is pure
         stops = [e for lvl, e in brakes_applying(ctx["brake_dir"], run["name"]) if lvl == "stop"]
@@ -409,14 +415,17 @@ def judge(a, ctx):
                              "cache reload share": a["cache_reload_share_h"]},
                   "notes": ["Use on other machines, web chats and cloud sessions is not in local logs; the next real reading corrects it."]}
     top = _top(a)
-    if rate is not None and rate > rate_max:
+    goal = goal_active(a.get("goal"), now)
+    if goal:  # a spend goal: a fast burn is the plan; judge the quota left unused at the deadline instead
+        out.extend(_goal_judge(a, goal, ctx, base_facts))
+    if rate is not None and rate > rate_max and not goal:
         out.append(finding(f"usage.rate:{pool}", "crit",
                            f"{P} burned {rate:.1f} points in the last hour, over the {rate_max:g} a-hour ceiling"
                            + (f"; {top}." if top else "."),
                            facts={**base_facts, "rule": "burn over the last 60 min above rate_max",
                                   "thresholds": {"rate_max": [rate_max, cfg.source("usage", "rate_max")]}},
                            suggest="runwatch status"))
-    if rate and p.get("pct") is not None and a.get("hours_to_reset") and rate > 0.5:
+    if rate and p.get("pct") is not None and a.get("hours_to_reset") and rate > 0.5 and not goal:
         h_to_100 = max(0.0, (100 - p["pct"]) / rate)
         early_h = a["hours_to_reset"] - h_to_100
         if early_h * 60 > margin:
@@ -517,6 +526,56 @@ def judge(a, ctx):
                                    facts={"rule": "agents of a braked run still writing",
                                           "thresholds": {"brake_ignored": [ign / 60, cfg.source("runs", "brake_ignored")]}}))
     return out
+
+
+def _goal_judge(a, goal, ctx, base_facts):
+    """Fallback when run-planner gave no verdict, or an unknown one: goal.behind (INFO) / goal.early / goal.reached
+    for the log pool, from the plan estimate and the last hour's burn in this machine's logs."""
+    cfg, now = ctx["cfg"], ctx["now"]
+    pool, pct, rate = a.get("pool", "claude"), a["plan"].get("pct"), a["rate_pts_h"]
+    to = goal["to"]
+    from .usage import pool_used
+    ust = ((ctx.get("readings") or {}).get("usage") or {}).get(pool) or {}
+    if judged_by_planner(ust.get("goal")):
+        return []  # run-planner's known verdict is the one judge; the usage probe raises it
+    if pct is None:
+        return []
+    u = pool_used(ust, "weekly")
+    if u and u["used"] >= to:
+        return []  # the usage probe already reports goal.reached from the reading itself
+    if pct >= to:
+        return [reached_finding(pool, pct, goal, now, "reading + log estimate")]
+    if rate is None:
+        return []  # under 20 minutes of data: no measured rate, so no projection
+    hours_left = (goal["by_ts"] - now) / 3600
+    need = (to - pct) / hours_left
+    unused = to - (pct + rate * hours_left)
+    short = cfg.num("usage", "goal_short", 10)
+    early_min = cfg.num("usage", "goal_early", 30)
+    grace = cfg.num("usage", "goal_grace", 30)
+    notes = base_facts["notes"] + ["No run-planner verdict, or an unknown one: the rate is from this machine's logs "
+                                   "only, so spending elsewhere is not counted. That is why goal.behind is INFO here."]
+    if a.get("hours_to_reset") and a["hours_to_reset"] < hours_left:
+        notes = notes + ["The plan resets before the goal's deadline; the projection ignores the reset."]
+    facts = {**base_facts, "notes": notes, "inputs": {**base_facts["inputs"], "goal": f"spend to {to:g}% by {goal['by']}"}}
+    if unused > short:
+        if behind_held(goal, now, grace, now - LOG_SPAN_S):
+            return []  # the grace, or the last hour of logs still reaches back before the goal was set
+        return [behind_finding(pool, "info", rate, unused, need, goal, now,
+                               {**facts, "rule": "at this machine's burn the plan ends the goal's deadline more than goal_short points under its target",
+                                "math": f"{to:g} - ({pct:.1f} + {rate:.2f} x {hours_left:.1f} h) = {unused:.1f} points unused; "
+                                        f"({to:g} - {pct:.1f}) / {hours_left:.1f} h = {need:.2f} pts/h needed",
+                                "thresholds": {"goal_short": [short, cfg.source("usage", "goal_short")],
+                                               "goal_grace": [grace, cfg.source("usage", "goal_grace")]}})]
+    if rate > 0:
+        h_to = (to - pct) / rate
+        ahead = (hours_left - h_to) * 3600
+        if ahead > early_min * 60:
+            return [early_finding(pool, rate, ahead, goal, now,
+                                  {**facts, "rule": "at this machine's burn the plan reaches the goal's target more than goal_early minutes before its deadline",
+                                   "math": f"({to:g} - {pct:.1f}) / {rate:.2f} = {h_to:.1f} h to target; deadline in {hours_left:.1f} h",
+                                   "thresholds": {"goal_early": [early_min, cfg.source("usage", "goal_early")]}})]
+    return []
 
 
 def _brake_suggest(ctx):

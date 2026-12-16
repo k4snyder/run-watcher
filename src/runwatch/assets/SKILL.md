@@ -4,7 +4,7 @@ description: "Watches a long multi-agent or multi-model run: usage pace against 
 license: MIT
 compatibility: Requires python3 >= 3.9 and the runwatch CLI (install via git clone https://github.com/k4snyder/run-watcher.git ~/.local/share/run-watcher && ~/.local/share/run-watcher/bin/runwatch install).
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # run-watcher
@@ -59,6 +59,20 @@ Runs under 30 minutes, or a single inline task, do not need a watcher. Say so an
   line: report what `status` shows and leave pace out.
 - If this session can keep a monitor, `runwatch tail --follow --min warn`. It does not have to:
   the daemon keeps watching and pushing either way.
+
+## Usage goals
+
+A pool may carry the owner's spend goal (`runwatch status` shows `goal T% used by HH:MM`). Under it:
+
+- A fast burn is the plan, not a problem. `usage.rate` and `usage.runout` are off for that pool.
+- The thing to report is quota that will be left unused at the deadline (`goal.behind`, with the rate the
+  goal needs); suggest adding lanes or work, not slowing down. `goal.early` and `goal.reached` are notes.
+- The verdict is run-planner's, from real plan readings. A `goal.behind` at INFO came from this machine's
+  logs only (no `runplan` verdict, or an unknown one); check `runplan usage` before calling the sprint behind.
+- Never recommend the brake for speed alone under a spend goal. Disk, memory, a stop line or a stuck lane
+  still count.
+- Never declare, change or clear a goal yourself. That is the owner's
+  `runplan goal POOL spend --by ... --owner-said "..."`; if a goal looks wrong or expired, ask.
 
 ## 4. Relaying alerts
 
