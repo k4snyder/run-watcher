@@ -37,16 +37,21 @@ User level only: never `sudo`, never a system daemon, never admin. `install` nev
 
 ## Claude Code hooks
 
-`runwatch install --hooks` writes the hooks in exec form (`command` plus `args`, no shell), which needs Claude Code 2.1.139 or later. They follow Claude Code's hooks reference as read in December 2026: `PreToolUse` answers with `permissionDecision: "deny"` and a reason, `SessionStart` and `UserPromptSubmit` print plain text that Claude Code adds as context, and every hook exits 0.
+`runwatch install --hooks` writes the hooks in exec form (`command` plus `args`, no shell), which needs Claude Code 2.1.139 or later. They follow Claude Code's hooks reference as read in December 2026: `PreToolUse` answers with `permissionDecision: "deny"` and a reason, `SessionStart` and `UserPromptSubmit` print plain text that Claude Code adds as context, and every hook exits 0. Exit 2 would block the call (from `UserPromptSubmit`, block and erase the prompt), so the settings never name a program that could answer with it: a program that is gone cannot start, and an older or broken runwatch behind `runwatch-hook` exits 0 or 1, which Claude Code goes past.
 
-| Platform | The hook's `command` |
+| Install | The hook's `command` (and leading `args`) |
 |---|---|
-| macOS, Linux | the `runwatch` link in `~/.local/bin` (else the checkout's `bin/runwatch`, else the `runwatch` on `PATH`) |
-| Windows | `runwatch.exe` when a package installed one; otherwise `python.exe` with the `runwatch` script as the first argument, because exec form cannot start `runwatch.cmd` |
+| git clone or self-homed copy, macOS and Linux | that install's `bin/runwatch-hook` (`~/.local/share/run-watcher/bin/runwatch-hook`) |
+| git clone or self-homed copy, Windows | `python.exe` with `-I -c` and one line that imports `runwatch.hooks` from the install's `src`, because exec form cannot start `runwatch.cmd` or a script without an extension |
+| package (pip, pipx, uv tool) | the `runwatch-hook` console script beside its Python (`runwatch-hook.exe` on Windows); without one, `python -c` with the same line |
+
+`--write user` writes `$CLAUDE_CONFIG_DIR/settings.json` when `CLAUDE_CONFIG_DIR` is an absolute path, else `~/.claude/settings.json`. `runwatch doctor` reads the files Claude Code loads in the folder it runs in (the user file, and that folder's `.claude/settings.json` and `.claude/settings.local.json`), and runs each wired hook of this install once with `RUNWATCH_DAEMON=1`, under which a hook only starts, reads its input and exits.
+
+`PreToolUse` matches `Agent|Task|Workflow|Bash|PowerShell|Skill|RemoteTrigger`. A `Skill` call counts as new work when the skill's `SKILL.md` front matter says `context: fork` (read from the user's skills, the project's `.claude/skills` from the session's folder up, and installed plugins), and for `/code-review`, which Claude Code's skills documentation names as a forked subagent. A `RemoteTrigger` call counts when its action is `run`, `create` or `create_webhook_trigger`.
 
 ## Not yet verified live
 
 - Windows: the ctypes readers, the msvcrt lock, the Task Scheduler task and the Run-key fallback are covered by fixtures and CI only.
 - Linux: the `/proc` and `/sys` readers and the systemd unit are covered by fixtures and CI only.
 - The phone push hook has been tested only against a fixture hook script.
-- The Claude Code hooks: Claude Code 2.1.346 on macOS has read settings that `runwatch install --hooks --write` wrote and run the `SessionStart` hook from them (through the zero-token `claude -p /usage`). The `PreToolUse` and `UserPromptSubmit` hooks are tested against synthetic hook input (the documented JSON on stdin) and the CLI, not yet inside a live Claude Code session. On Windows the `python.exe` form is covered by CI only.
+- The Claude Code hooks: Claude Code 2.1.346 on macOS, with `CLAUDE_CONFIG_DIR` set, has read the `$CLAUDE_CONFIG_DIR/settings.json` that `runwatch install --hooks --write user` wrote and run its `SessionStart` and `UserPromptSubmit` hooks in exec form (`runwatch-hook session-start`, `runwatch-hook prompt`): the watcher started, and the prompt hook saw a hold on `all`. That `claude -p` run was not logged in, so no tool was called: `PreToolUse` is tested against synthetic hook input (the documented JSON on stdin) and the CLI, not yet inside a live session. On Windows the `python.exe -I -c` form is covered by CI only (the smoke test runs it), and a package's `runwatch-hook` console script, on any OS, by unit tests only.

@@ -63,6 +63,12 @@ def _unfinished(data):
             or any(_word(data.get(k)) in RUNNING_WORDS for k in ("status", "state")))
 
 
+def _lane_name(stem):
+    """A lane's name in keys and alert lines: its file's stem as one token. Agents name those files, and the name
+    reaches every Claude Code session's context through the prompt hook, so it carries no spaces or line breaks."""
+    return _NOT_TOKEN_RX.sub("_", stem).strip("_")[:60] or "lane"
+
+
 def _result_error(data):
     """Why a final result is a failure, or None: an error subtype, a failed status or state, or is_error."""
     sub = data.get("subtype")
@@ -185,7 +191,7 @@ def read_lanes(ctx, alive=pid_alive):
                         unowned_ok += 1
                     elif is_alive is False and res not in (None, "ok"):
                         unowned_empty_dead += 1
-                lanes.append({"run": run["name"], "lane": Path(f).stem, "path": f, "size": st.st_size,
+                lanes.append({"run": run["name"], "lane": _lane_name(Path(f).stem), "path": f, "size": st.st_size,
                               "quiet_s": max(0.0, now - st.st_mtime), "pid": pid, "alive": is_alive,
                               "result": res, "done": done, "error": err})
             for pf in sorted(glob.glob(os.path.join(os.path.dirname(pat) or ".", "*.pid"))):
@@ -203,7 +209,7 @@ def read_lanes(ctx, alive=pid_alive):
                 if any(Path(x).stem == stem or x == out for x in seen) or others or os.path.exists(out):
                     continue
                 if not alive(pid):
-                    lanes.append({"run": run["name"], "lane": stem, "path": out, "size": None, "quiet_s": None,
+                    lanes.append({"run": run["name"], "lane": _lane_name(stem), "path": out, "size": None, "quiet_s": None,
                                   "pid": pid, "alive": False, "result": "missing", "done": False, "error": None})
         live_unowned = [p for p in run_pids if p not in sidecar_pids and pid_state[p]]
         dead_unowned = [p for p in run_pids if p not in sidecar_pids and not pid_state[p]]

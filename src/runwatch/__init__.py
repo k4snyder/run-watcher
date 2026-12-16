@@ -2,13 +2,33 @@
 import os
 from pathlib import Path
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
 
 def user_home():
     return Path(os.environ.get("RUNWATCH_USER_HOME") or Path.home()).expanduser()
+
+
+def claude_config_dir():
+    """Claude Code's own folder: CLAUDE_CONFIG_DIR when it names an absolute path (Claude Code then reads the user's
+    settings there), else ~/.claude. Under RUNWATCH_USER_HOME (tests, CI smoke) a CLAUDE_CONFIG_DIR outside that home
+    is ignored, so a sandbox never reaches the real one."""
+    home = user_home()
+    raw = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    if raw:
+        p = Path(raw).expanduser()
+        if p.is_absolute():
+            if not os.environ.get("RUNWATCH_USER_HOME"):
+                return p
+            h, c = (os.path.normcase(os.path.abspath(str(x))) for x in (home, p))
+            try:
+                if os.path.commonpath([h, c]) == h:
+                    return p
+            except ValueError:  # another drive on Windows
+                pass
+    return home / ".claude"
 
 
 def _xdg(var, *default_parts):

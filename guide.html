@@ -374,7 +374,7 @@
   <header class="hero">
     <div class="wrap hero-grid">
       <div>
-        <p class="eyebrow">Visual Guide · v0.2.0</p>
+        <p class="eyebrow">Visual Guide · v0.3.0</p>
         <h1>run-watcher</h1>
         <p class="lead">Vital signs for long AI runs. It watches usage pace, the machine and stuck lanes while the run goes, and says in one plain line when it needs a human.</p>
         <svg class="pulse" viewBox="0 0 640 44" preserveAspectRatio="none" aria-hidden="true">
@@ -403,6 +403,7 @@
         <li><a href="#loop">The loop</a></li>
         <li><a href="#alert">An alert line</a></li>
         <li><a href="#brake">The brake</a></li>
+        <li><a href="#hooks">Hooks</a></li>
         <li><a href="#modes">Daemon vs one look</a></li>
         <li><a href="#probes">Probes</a></li>
         <li><a href="#install">Install</a></li>
@@ -645,6 +646,71 @@ Exit 30 (or "all.hold" / "RUN.hold" listed): finish the step you are on, start n
       <p>Default folder: <code>~/.local/state/run-watcher/brake/</code>. Change it with <code>brake_dir</code> in <code>watch.ini</code>.</p>
     </section>
 
+    <section id="hooks">
+      <h2 class="sec-title">Claude Code hooks</h2>
+      <p class="sec-lead">Opt-in. The brake line works only when an agent remembers to run it. With the hooks wired, Claude Code checks the brake itself before new work, keeps the watcher running and passes new alerts along. Nothing runs until you wire them.</p>
+
+      <div class="grid3">
+        <div class="card hi">
+          <span class="tag">PreToolUse</span>
+          <h3><code>pre-tool</code></h3>
+          <p>Before a call that starts new work: a subagent, a workflow, a skill that forks a subagent, a remote run, a background command, or a headless <code>claude -p</code>, <code>codex exec</code>, <code>agy -p</code> or <code>grok -p</code> run, also inside a loop, <code>sudo</code>, <code>xargs</code> or a PowerShell pipeline.</p>
+          <ul>
+            <li class="yes">Hold or stop blocks it and returns the brake's message</li>
+            <li class="yes">Calls that start nothing new still run, so an agent can finish its step, commit and hand off</li>
+            <li class="yes">Under any brake, <code>runwatch uninstall</code> and <code>install --hooks --write</code> are blocked too</li>
+            <li class="no">On go it says nothing</li>
+          </ul>
+        </div>
+        <div class="card">
+          <span class="tag plain">SessionStart</span>
+          <h3><code>session-start</code></h3>
+          <p>What <code>runwatch daemon --ensure</code> does: starts the watcher when it is not running.</p>
+          <ul>
+            <li class="yes">One line, only when it started it</li>
+            <li class="yes">Makes <code>watch.ini</code> from the example when there is none</li>
+            <li class="no">After <code>runwatch daemon --stop</code>, the next session starts it again. <code>runwatch uninstall --hooks</code> keeps it stopped.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <span class="tag plain">UserPromptSubmit</span>
+          <h3><code>prompt</code></h3>
+          <p>The WARN and CRIT alert lines since the last prompt, and any brake change, as context.</p>
+          <ul>
+            <li class="yes">Four lines at most, one line each, and a count of the rest</li>
+            <li class="yes">Labelled as the watcher's data, not instructions: lane names come from files agents write</li>
+            <li class="no">Nothing when nothing is new</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="split">
+        <div>
+          <div class="code-label">Print, wire, check, remove</div>
+          <div class="code-box">
+            <button class="copy-btn" data-copy>Copy</button>
+            <pre>runwatch install --hooks                # print the fragment and where it belongs; writes nothing
+runwatch install --hooks --write user   # merge it into Claude Code's user settings (or --write local)
+runwatch doctor                         # wired here? does each hook still run?
+runwatch uninstall --hooks              # take runwatch's entries out; every other hook stays</pre>
+          </div>
+          <p><code>install --hooks</code> only prints. The fragment runs <code>runwatch-hook EVENT</code> by its full path (on Windows from a clone, Python with a one-line program), with no shell (Claude Code 2.1.139 or later). The paths are this machine's, so keep it out of a settings file you share. <code>--write user</code> writes <code>~/.claude/settings.json</code>, or <code>$CLAUDE_CONFIG_DIR/settings.json</code> when that is set.</p>
+          <p><code>--write</code> runs the program once first and writes nothing if it would not start or would exit non-zero. It keeps every other hook, updates runwatch's own entries where they are (with their <code>--run</code>, timeout or wider matcher), and copies the file into <code>~/.local/state/run-watcher/hook-backups/</code> before it changes it.</p>
+        </div>
+        <aside class="cue">
+          <span class="cue-tag">Before you downgrade, move or delete runwatch</span>
+          <p>Run <code>runwatch uninstall --hooks</code> first.</p>
+          <p><strong>Why:</strong> a hook that exits 2 is Claude Code's "block". A runwatch from before the hooks exits 2 on <code>runwatch hook</code>, so the settings name <code>runwatch-hook</code> instead. If that program is gone, the hook cannot start and Claude Code skips it: nothing is blocked, and nothing is checked either.</p>
+          <p><strong>Check:</strong> <code>runwatch doctor</code>, <code>install</code> and <code>update</code> say when wired hooks no longer run.</p>
+        </aside>
+      </div>
+
+      <div class="callout">
+        <h3>Which brakes a session obeys</h3>
+        <p>A brake on <code>all</code> applies to every session. A brake on a run applies to a session that works in one of the run's <code>--worktree</code> folders, was started with <code>RUNWATCH_RUN=RUN</code>, or ran <code>runwatch run start RUN</code> or <code>runwatch brake check RUN</code> itself. Its subagents share the session. It leaves the run only once the run has ended and no brake names it. The calls a brake lets through still carry its message: under a hold once per agent, under a stop on every call. Keep the brake line in agent prompts anyway: it reaches other CLIs, and what the hooks cannot see.</p>
+      </div>
+    </section>
+
     <section id="modes">
       <h2 class="sec-title">The daemon vs one look</h2>
       <p class="sec-lead">Same probes, same rules, two ways to run them. Use one look when you ask. Use the daemon when you sleep.</p>
@@ -786,7 +852,7 @@ agent jobs — if it's useful, install it and show me a live
           <p><strong>1. CLI:</strong> <code>~/.local/bin/runwatch</code> (or <code>runwatch.cmd</code> on Windows).</p>
           <p><strong>2. Skills:</strong> a real copy of <code>SKILL.md</code> in every detected CLI (<code>~/.claude/skills</code>, <code>~/.gemini/config/skills</code>, <code>~/.codex/skills</code>, <code>~/.grok/skills</code>).</p>
           <p><strong>3. Starter config:</strong> <code>~/.config/run-watcher/watch.ini</code>, from the example.</p>
-          <p><strong>Not wired:</strong> the daemon and the service. Those are yours to start.</p>
+          <p><strong>Not wired:</strong> the daemon, the service and the <a href="#hooks">Claude Code hooks</a>. Those are yours to start.</p>
           <p><strong>Then:</strong> add a push hook to <code>watch.ini</code> and run <code>runwatch test-alert --push</code>.</p>
         </aside>
       </div>
@@ -813,9 +879,12 @@ agent jobs — if it's useful, install it and show me a live
             <tr><td><code>runwatch test-alert --push</code></td><td>One INFO line through every sink, and through your phone hook.</td></tr>
             <tr><td><code>runwatch replay DIR --start PCT --reset ISO</code></td><td>Replay a finished run's Claude logs: when would it have fired.</td></tr>
             <tr><td><code>runwatch config --show</code></td><td>The path to <code>watch.ini</code> and its contents.</td></tr>
-            <tr><td><code>runwatch doctor</code></td><td>Check CLI, <code>PATH</code>, skills, config, probes, daemon, service and push hook.</td></tr>
+            <tr><td><code>runwatch install --hooks [--write user|local|FILE]</code></td><td>Print the Claude Code hooks fragment and where it belongs, or merge it into one settings file.</td></tr>
+            <tr><td><code>runwatch-hook pre-tool</code> · <code>session-start</code> · <code>prompt</code></td><td>What those hooks run: Claude Code's hook JSON on stdin, always exit 0. <code>runwatch hook …</code> runs the same code by hand.</td></tr>
+            <tr><td><code>runwatch doctor</code></td><td>Check CLI, <code>PATH</code>, skills, config, probes, daemon, service, push hook and Claude Code hooks.</td></tr>
             <tr><td><code>runwatch update</code></td><td>Pull the latest (git install) and refresh every skill copy.</td></tr>
-            <tr><td><code>runwatch uninstall</code></td><td>Remove managed skills and the CLI link. <code>--purge</code> also removes <code>watch.ini</code>, state, cache and the checkout.</td></tr>
+            <tr><td><code>runwatch uninstall --hooks</code></td><td>Take runwatch's entries out of Claude Code's settings. Every other hook, and everything else, stays.</td></tr>
+            <tr><td><code>runwatch uninstall</code></td><td>Remove managed skills, runwatch's hook entries and the CLI link. <code>--purge</code> also removes <code>watch.ini</code>, state, cache and the checkout.</td></tr>
           </tbody>
         </table>
       </div>
@@ -832,6 +901,7 @@ agent jobs — if it's useful, install it and show me a live
         <li><strong>Phone home.</strong> No cloud, no telemetry, no account, no listening socket.</li>
         <li><strong>Hold your secrets.</strong> A push hook reads its own token. <code>doctor</code> warns about one in <code>watch.ini</code>.</li>
         <li><strong>Ask for <code>sudo</code> or admin.</strong> The service is per user on every OS.</li>
+        <li><strong>Change Claude Code's settings unasked.</strong> <code>install --hooks</code> prints; only <code>--write</code> merges, with a backup.</li>
         <li><strong>Replace run-planner or pick models.</strong> It reads the plan. It never writes it.</li>
       </ul>
     </section>

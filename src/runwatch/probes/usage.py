@@ -15,7 +15,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from .. import cache_dir, runplan_home
+from .. import __version__, cache_dir, runplan_home
 from ..alerts import finding
 from ..goals import (active as goal_active, goal_for, judge_verdict, judged_by_planner, keep as goal_keep, load_goals,
                      reached_finding, with_verdict)
@@ -115,7 +115,7 @@ def probe_agy(ctx):
 
 def probe_codex(ctx, timeout=20):
     """`codex app-server` JSON-RPC over stdio: account/rateLimits/read."""
-    msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "runwatch", "version": "0.1"}}},
+    msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "runwatch", "version": __version__}}},
             {"jsonrpc": "2.0", "method": "initialized"},
             {"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read"}]
     exe = ctx["which"]("codex") or "codex"

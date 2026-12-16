@@ -14,6 +14,7 @@ os.environ["RUNWATCH_STATE"] = str(TMP / "state")
 os.environ["RUNWATCH_CACHE"] = str(TMP / "cache")
 os.environ["RUNPLAN_HOME"] = str(TMP / "runplan-config")
 os.environ.pop("RUNWATCH_DAEMON", None)
+os.environ.pop("CLAUDE_CONFIG_DIR", None)  # the real Claude Code folder stays out of reach
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
