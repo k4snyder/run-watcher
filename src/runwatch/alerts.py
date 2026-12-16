@@ -27,20 +27,38 @@ def finding(key, severity, sentence, facts=None, suggest=""):
     """A judge's output. severity is info|warn|crit."""
     if severity not in SEV:
         raise ValueError(f"bad severity {severity!r}")
-    return {"key": key, "severity": severity, "sentence": clean_sentence(sentence),
-            "facts": facts or {}, "suggest": suggest or ""}
+    return {"key": clean_key(key), "severity": severity, "sentence": clean_sentence(sentence),
+            "facts": facts or {}, "suggest": one_line(suggest or "")}
+
+
+# Control characters, and the line and paragraph separators that also end a line. Names in a key or a suggestion
+# can come from files agents wrote (a lane's output file), so none of them may break an alert line in two.
+_CONTROL_RX = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+MAX_KEY = 200
+
+
+def one_line(s):
+    """Text on one line: control characters become spaces, runs of spaces one."""
+    return " ".join(_CONTROL_RX.sub(" ", str(s)).split())
+
+
+def clean_key(key):
+    """A key fit for one alert line: no control characters and no pipes (they separate the line's fields)."""
+    return _CONTROL_RX.sub("_", str(key)).replace("|", "_")[:MAX_KEY]
 
 
 def clean_sentence(s):
     """One line, no pipes, at most 160 characters (it is the exact text pushed to a phone)."""
-    s = re.sub(r"\s+", " ", str(s).replace("|", "/")).strip()
+    s = one_line(str(s).replace("|", "/"))
     if len(s) > MAX_SENTENCE:
         s = s[: MAX_SENTENCE - 1].rstrip() + "…"
     return s
 
 
 def format_line(ts, severity, state, key, sentence, suggest=""):
-    line = f"{iso_utc(ts)} {severity.upper()} {state} {key} | {clean_sentence(sentence)}"
+    """One alert line. Every field is made one line here too, so a record written by an older version is safe."""
+    line = f"{iso_utc(ts)} {one_line(severity).upper()} {one_line(state)} {clean_key(key)} | {clean_sentence(sentence)}"
+    suggest = one_line(suggest)
     if suggest:
         line += f" | suggest: {suggest}"
     return line

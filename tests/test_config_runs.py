@@ -213,7 +213,8 @@ class RunsTests(unittest.TestCase):
         r = runs.start_run("night", ["claude:+20"], "2026-12-08T21:00:00Z", {"claude": {"used": 8}}, now=NOW,
                            worktrees=["/home/example/wt"], lanes=["/tmp/lanes/*.out"], workflow="wf_1")
         self.assertEqual(r["budgets"]["claude"]["target"], 28.0)
-        self.assertEqual(r["worktrees"], [str(Path("/home/example/wt").expanduser())])
+        # Stored absolute, so on Windows it gains the current drive (D:\home\example\wt).
+        self.assertEqual(r["worktrees"], [os.path.abspath(Path("/home/example/wt").expanduser())])
         with self.assertRaises(runs.RunError):
             runs.start_run("night", ["claude:+20"], "reset", {"claude": {"used": 8, "reset_ts": NOW + 9}}, now=NOW)
         self.assertEqual([x["name"] for x in runs.list_runs()], ["night"])

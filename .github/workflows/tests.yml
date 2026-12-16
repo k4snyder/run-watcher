@@ -38,6 +38,8 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Privacy lint
         run: python scripts/privacy_lint.py
+      - name: Claude Code hooks smoke test (written settings, run as Claude Code runs them)
+        run: python scripts/hooks_smoke.py
       - name: CLI install/doctor/uninstall smoke test (POSIX)
         if: runner.os != 'Windows'
         run: |

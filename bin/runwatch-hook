@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+"""Claude Code hook entry for a git clone or ~/.local/share/run-watcher: runwatch-hook EVENT [options].
+
+Claude Code's settings name this file instead of `runwatch hook`: a runwatch without hooks would answer that with a
+usage error (exit 2), which Claude Code reads as "block the call". Here a missing or older package beside this file
+lets the call through with a note, and a missing file cannot start at all, which Claude Code also lets through.
+"""
+import json
+import sys
+from pathlib import Path
+
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+SRC = Path(__file__).resolve().parent.parent / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+try:
+    from runwatch.hooks import main
+except Exception as e:  # noqa: BLE001 (an older or broken copy beside this file)
+    sys.stdout.write(json.dumps({"systemMessage": (
+        f"run-watcher's hook could not load ({e.__class__.__name__}), so nothing was checked and the call went "
+        "ahead. Reinstall run-watcher, or take its hooks out of Claude Code's settings (`/hooks` lists them).")}) + "\n")
+    sys.exit(0)
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

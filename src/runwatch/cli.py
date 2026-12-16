@@ -28,7 +28,9 @@ DOC = """runwatch: watches a long multi-agent run while it goes (usage pace, hos
   runwatch daemon --ensure           the long-running watcher (one per user)
   runwatch tail --follow             alert lines, for a session monitor
   runwatch install                   install the CLI and wire skills into claude/agy/codex/grok
-  runwatch doctor                    check CLI, PATH, skills, config, probes, daemon, sinks
+  runwatch install --hooks           Claude Code hooks: the harness checks the brake (prints them; opt-in)
+  runwatch uninstall --hooks         take runwatch's hooks out of Claude Code's settings (nothing else)
+  runwatch doctor                    check CLI, PATH, skills, config, probes, daemon, sinks, hooks
 """
 
 GROUP_ORDER = ("usage", "pace", "spend", "host", "runs", "ext")
@@ -253,15 +255,14 @@ def _plan_pools(path):
 
 
 def cmd_brake(a):
-    from .brake import BrakeRefused, check, lift_brake, list_brakes, set_brake
+    from .brake import LEVELS, MESSAGES, BrakeRefused, check, lift_brake, list_brakes, set_brake
     cfg = _cfg(a)
     d = cfg.brake_dir()
     try:
         if a.brake_cmd == "check":
             code = check(d, a.name)
-            level = {0: "go", 30: "hold", 31: "stop"}[code]
-            msg = {0: "go", 30: "hold: finish the step you are on, start nothing new",
-                   31: "stop: commit or note your work, write your handoff, return"}[code]
+            level = LEVELS[code]
+            msg = MESSAGES[code]
             if a.json:
                 active = [b for b in list_brakes(d) if b["name"] in (a.name, "all")]
                 print(json.dumps({"name": a.name, "code": code, "level": level, "message": msg, "brakes": active}, indent=2))
@@ -537,12 +538,74 @@ def _print_install_receipt(info):
         print(f"  tip:    add {bin_dir_path} to PATH to run `runwatch` directly in your shell")
     run_cmd = "runwatch" if cli["on_path"] else cli["cli_path"]
     print(f"  note:   the daemon is not started and no service is installed; run `{run_cmd} service install` for that")
+    for w in info.get("hooks_warnings") or []:
+        print(f"  hooks:  {w}")
     if not info.get("dry_run"):
         print(f"  ready:  run `{run_cmd} status`")
 
 
+HOOKS_OFF = ("`runwatch uninstall --hooks` takes them out again (other hooks stay). Run it before you downgrade,\n"
+             "move or delete this runwatch, so no session is left with hooks that cannot run.")
+
+
+def _print_hooks_receipt(info):
+    from .install import claude_settings_paths
+    paths = claude_settings_paths(info.get("project"))
+    w = info.get("write")
+    if w:
+        verb = "would merge" if w["dry_run"] else "merged"
+        if not w["changed"]:
+            print(f"hooks: already wired in {w['path']} (unchanged)")
+        else:
+            print(f"hooks: {verb} runwatch's three hooks into {w['path']}; other hooks are kept")
+            if w.get("backup"):
+                print(f"  the file as it was: {w['backup']}")
+        for n in w.get("notes") or []:
+            print(f"  note: {n}")
+        if w["dry_run"] or w["changed"]:
+            print(json.dumps(info["fragment"], indent=2))
+        print("`runwatch doctor` shows whether they are wired and still run.")
+        print(HOOKS_OFF)
+        return
+    print("Claude Code hooks for run-watcher (opt-in; nothing was written):")
+    print("  PreToolUse        pre-tool       a subagent, workflow, forked skill, remote run, background command or")
+    print("                                   headless agent run meets the brake: hold or stop blocks it, go is silent")
+    print("  SessionStart      session-start  starts the watcher when it is not running")
+    print("  UserPromptSubmit  prompt         new WARN/CRIT alert lines and brake changes, as context")
+    print("They never set or lift a brake. They keep a few notes per session in the state folder, and session-start")
+    print("starts the watcher (it makes watch.ini from the example when there is none).")
+    print("")
+    print("Where it belongs: merge the \"hooks\" below into the \"hooks\" of")
+    print(f"  {paths['user']}   every project (the watcher is per user)")
+    print(f"  or {paths['local']}   this project only, just you")
+    print("keeping any hooks already there. The paths are this machine's, so keep it out of a shared settings file.")
+    print("Or let runwatch merge it: `runwatch install --hooks --write user` (or --write local); it runs the program")
+    print("once first and writes nothing if it would not start or would exit non-zero.")
+    print("")
+    print(json.dumps(info["fragment"], indent=2))
+    print("")
+    print("Needs Claude Code 2.1.139 or later (hooks with \"args\"). `runwatch doctor` shows whether they are wired.")
+    print(HOOKS_OFF)
+
+
+def _cmd_install_hooks(a):
+    from .install import hooks_fragment, wire_hooks
+    info = {"project": a.project, "fragment": hooks_fragment(a.config), "write": None}
+    if a.write:
+        info["write"] = wire_hooks(a.write, project=a.project, config=a.config, dry_run=a.dry_run)
+    if a.json:
+        print(json.dumps(info, indent=2))
+    else:
+        _print_hooks_receipt(info)
+    return 0
+
+
 def cmd_install(a):
     from .install import install
+    if a.hooks:
+        return _cmd_install_hooks(a)
+    if a.write:
+        raise SystemExit("install: --write goes with --hooks (runwatch install --hooks --write user)")
     clis = [c.strip() for c in a.cli.split(",") if c.strip()] if a.cli else None
     info = install(project=a.project, dev=a.dev, clis=clis, install_all=a.install_all, dry_run=a.dry_run, force=a.force)
     print(json.dumps(info, indent=2)) if a.json else _print_install_receipt(info)
@@ -562,7 +625,9 @@ def cmd_update(a):
 
 def cmd_uninstall(a):
     from .install import uninstall
-    info = uninstall(project=a.project, purge=a.purge)
+    if a.hooks and a.purge:
+        raise SystemExit("uninstall: --hooks takes only the hooks out; --purge goes with a full uninstall")
+    info = uninstall(project=a.project, purge=a.purge, hooks_only=a.hooks)
     if a.json:
         print(json.dumps(info, indent=2))
     else:
@@ -570,7 +635,7 @@ def cmd_uninstall(a):
             for item in info["removed"]:
                 print(f"removed {item}")
         elif not info.get("warnings"):
-            print("nothing managed by runwatch to remove")
+            print("no runwatch hooks in Claude Code's settings" if a.hooks else "nothing managed by runwatch to remove")
         for w in info.get("warnings") or []:
             print(f"warning: {w}")
     return 0
@@ -693,6 +758,15 @@ def cmd_doctor(a):
         issues.append(f["key"])
     if rep["push_check"] and not rep["push_check"]["ok"]:
         issues.append("push hook")
+    hk = rep.get("hooks") or {}
+    if hk.get("broken"):
+        issues.append("hooks: do not run")
+    if hk.get("misplaced"):
+        issues.append("hooks: wrong event")
+    if hk.get("outdated"):
+        issues.append("hooks: old form")
+    if hk.get("unread"):
+        issues.append("hooks: unread file")
 
     has_config_err = bool(rep.get("config_err"))
     rep["issues"] = issues
@@ -764,6 +838,31 @@ def cmd_doctor(a):
         print(f"    warn: {rep['push_check']['reason']}")
         if rep["push_check"].get("fix"):
             print(f"    fix: {rep['push_check']['fix']}")
+    if hk:
+        where = "; ".join(f"{', '.join(f['hooks'])} in {f['path']}" for f in hk.get("files") or [])
+        if hk["state"] == "not wired":
+            print("  hooks:  Claude Code hooks not wired here (optional; `runwatch install --hooks` shows how)")
+        else:
+            print(f"  hooks:  {hk['state']} ({where})"
+                  + (f"; not wired: {', '.join(hk['missing'])}" if hk.get("missing") else ""))
+        for f in hk.get("elsewhere") or []:
+            print(f"    note: also wired for one project only: {', '.join(f['hooks'])} in {f['path']}")
+        for f in hk.get("unread") or []:
+            print(f"    warn: {', '.join(f['hooks'])} in {f['path']}, which Claude Code does not read here "
+                  "(CLAUDE_CONFIG_DIR points elsewhere)")
+        for key in ("broken", "outdated", "misplaced"):
+            for m in hk.get(key) or []:
+                print(f"    warn: {m}")
+        if hk.get("broken") or hk.get("outdated") or hk.get("misplaced") or hk.get("unread"):
+            print("    fix: run `runwatch install --hooks --write user` (or --write local) to rewrite them, "
+                  "or `runwatch uninstall --hooks` to take them out")
+        for key in ("untried", "foreign"):
+            for m in hk.get(key) or []:
+                print(f"    note: {m}")
+        for d in hk.get("disabled") or []:
+            print(f"    note: disableAllHooks is set in {d}, so no hook runs")
+        for e in hk.get("errors") or []:
+            print(f"    warn: {e}")
     print(f"DOCTOR: {rep['status']}" + (f" ({', '.join(issues)})" if issues else ""))
     return rc
 
@@ -859,11 +958,22 @@ def build_parser():
     ins.add_argument("--all", action="store_true", dest="install_all", help="install skills for all 4 CLIs")
     ins.add_argument("--dry-run", action="store_true", help="preview planned paths without writing anything")
     ins.add_argument("--force", action="store_true", help="replace an existing unmanaged run-watcher skill directory")
+    ins.add_argument("--hooks", action="store_true",
+                     help="print the Claude Code hooks fragment and where it belongs (installs nothing else)")
+    ins.add_argument("--write", metavar="user|local|FILE",
+                     help="with --hooks: merge them into that settings file, keeping its other hooks")
+    hk = sub.add_parser("hook", help="Claude Code hook entry points: pre-tool, session-start, prompt "
+                                     "(`runwatch hook --help`; the settings run runwatch-hook, the same code)")
+    hk.add_argument("hook_args", nargs=argparse.REMAINDER)
     sub.add_parser("update", parents=[common], help="pull latest (git install) and refresh installed skills")
-    un = sub.add_parser("uninstall", parents=[common], help="remove managed skills and CLI link")
+    un = sub.add_parser("uninstall", parents=[common],
+                        help="remove managed skills, runwatch's Claude Code hooks and the CLI link")
     un.add_argument("--project", nargs="?", const=".", default=None)
+    un.add_argument("--hooks", action="store_true",
+                    help="only take runwatch's hooks out of Claude Code's settings (other hooks stay)")
     un.add_argument("--purge", action="store_true", help="also remove watch.ini, state, cache, and the git checkout")
-    doc = sub.add_parser("doctor", parents=[common, with_fresh], help="check CLI, PATH, skills, config, probes, daemon, sinks")
+    doc = sub.add_parser("doctor", parents=[common, with_fresh],
+                         help="check CLI, PATH, skills, config, probes, daemon, sinks, hooks")
     doc.add_argument("--no-probes", action="store_true", help="skip live probes")
     cf = sub.add_parser("config", parents=[common], help="path to watch.ini (created from the example if missing)")
     cf.add_argument("--show", action="store_true", help="print the contents of watch.ini")
@@ -883,10 +993,15 @@ def build_parser():
     return ap
 
 
+def cmd_hook(a):
+    from .hooks import main as hook_main
+    return hook_main(a.hook_args)
+
+
 COMMANDS = {"status": cmd_status, "explain": cmd_explain, "run": cmd_run, "brake": cmd_brake, "tail": cmd_tail,
             "test-alert": cmd_test_alert, "config": cmd_config, "daemon": cmd_daemon, "service": cmd_service,
             "replay": cmd_replay, "install": cmd_install, "update": cmd_update, "uninstall": cmd_uninstall,
-            "doctor": cmd_doctor}
+            "doctor": cmd_doctor, "hook": cmd_hook}
 
 
 def _emit_error(a, msg):
@@ -903,6 +1018,11 @@ def main(argv=None):
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except (OSError, ValueError):
                 pass
+    args = sys.argv[1:] if argv is None else list(argv)
+    if args[:1] == ["hook"]:
+        # Before argparse: a usage error exits 2, and a PreToolUse hook that exits 2 blocks the call.
+        from .hooks import main as hook_main
+        return hook_main(args[1:])
     a = build_parser().parse_args(argv)
     for k, v in (("config", None), ("fresh", False), ("json", False)):
         if not hasattr(a, k):

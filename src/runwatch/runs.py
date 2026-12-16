@@ -2,6 +2,7 @@
 import configparser
 import datetime as dt
 import json
+import os
 import re
 import sys
 import time
@@ -132,7 +133,8 @@ def start_run(name, budgets, until, readings, now=None, window=None, no_new_work
     cp = configparser.ConfigParser(interpolation=None)
     cp["run"] = {"name": name, "started": iso_utc(now), "started_ts": f"{now:.0f}", "window": window,
                  "workflow": workflow or "", "plan": str(plan or ""), "pools": ", ".join(plan_pools or []),
-                 "worktrees": "\n".join(str(Path(w).expanduser()) for w in worktrees),
+                 # Absolute, against the caller's folder: the watcher and the hooks read them from other folders.
+                 "worktrees": "\n".join(os.path.abspath(Path(w).expanduser()) for w in worktrees),
                  "lanes": "\n".join(lanes), "pids": ", ".join(str(x) for x in pids)}
     for spec in budgets:
         pool, how, val = parse_budget_arg(spec)
