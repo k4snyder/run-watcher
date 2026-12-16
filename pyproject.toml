@@ -15,6 +15,7 @@ dependencies = []
 
 [project.urls]
 Homepage = "https://github.com/k4snyder/run-watcher"
+Documentation = "https://k4snyder.github.io/run-watcher/"
 Repository = "https://github.com/k4snyder/run-watcher"
 Issues = "https://github.com/k4snyder/run-watcher/issues"
 

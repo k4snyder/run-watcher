@@ -3,6 +3,7 @@ name: Release
 # After Tests pass on a push to main: if pyproject.toml names a version that has no release yet,
 # tag that commit vX.Y.Z and publish a release whose notes list the pull requests since the last one.
 # Bumping the version in a pull request is the whole release step; a commit that keeps the version releases nothing.
+# Publishing to PyPI as well waits for the repository variable PYPI_PUBLISH=true, set once PyPI trusts this workflow.
 on:
   workflow_run:
     workflows: [Tests]
@@ -20,11 +21,14 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.release.outputs.released }}
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
       - name: Tag and release a new version
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ github.event.workflow_run.head_sha }}
@@ -38,3 +42,27 @@ jobs:
           fi
           gh release create "$tag" --target "$SHA" --title "$NAME $tag" --generate-notes --latest
           echo "Released $tag at $SHA."
+          echo "released=true" >> "$GITHUB_OUTPUT"
+
+  pypi:
+    # PyPI's trusted publishing: no password or token is stored anywhere; PyPI checks that this exact workflow asked.
+    needs: release
+    if: needs.release.outputs.released == 'true' && vars.PYPI_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Build the package
+        run: |
+          python -m pip install --upgrade build
+          python -m build
+      - uses: pypa/gh-action-pypi-publish@release/v1

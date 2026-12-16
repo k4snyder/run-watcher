@@ -345,4 +345,6 @@ python3 scripts/privacy_lint.py          # no home paths, no e-mail addresses in
 
 ## Releases
 
-To release, bump `version` in `pyproject.toml` (and the matching version strings) in a pull request. Once it is merged and the tests pass on `main`, the Release workflow tags that commit `vX.Y.Z` and publishes a release listing the pull requests since the last one. Commits that keep the version release nothing.
+To release, bump `version` in `pyproject.toml` (and the matching version strings) in a pull request. Once it is merged and the tests pass on `main`, the Release workflow tags that commit `vX.Y.Z` and publishes a release listing the pull requests since the last one. Commits that keep the version release nothing. Once PyPI publishing is switched on (the repository variable `PYPI_PUBLISH=true`), the same release is also uploaded to PyPI.
+
+The guide is published at https://k4snyder.github.io/run-watcher/ whenever `guide.html` changes on `main`.
