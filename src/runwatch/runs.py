@@ -99,11 +99,13 @@ def _list(v):
     return [x.strip() for x in re.split(r"[\n,]", v or "") if x.strip()]
 
 
-def start_run(name, budgets, until, readings, now=None, window="weekly", no_new_work="90%", stop="100%",
+def start_run(name, budgets, until, readings, now=None, window=None, no_new_work=None, stop=None,
               plan=None, plan_pools=None, worktrees=(), lanes=(), workflow="", pids=(), reserves=None, force=False):
     """readings: {pool: {"used": pct, "reset_ts": ts|None}}. Writes runs/<name>.ini and returns the run.
 
-    With no budgets the run is watch only and needs an explicit end time: there is no pool to take a reset from."""
+    With no budgets the run is watch only and needs an explicit end time: there is no pool to take a reset from.
+    window, no_new_work and stop shape a budget. None means not given (weekly, 90%, 100%); a watch-only run
+    refuses them when given, so they are never silently dropped or stored without a budget."""
     now = time.time() if now is None else now
     if not valid_name(name) or name == "all":
         raise RunError(f"run: bad name {name!r} (letters, digits, _ . -, up to 40)")
@@ -113,6 +115,10 @@ def start_run(name, budgets, until, readings, now=None, window="weekly", no_new_
     budgets = list(budgets or [])
     until_max = now
     if not budgets:
+        given = [f for f, v in (("--window", window), ("--no-new-work", no_new_work), ("--stop", stop)) if v is not None]
+        if given:
+            said = given[0] if len(given) == 1 else ", ".join(given[:-1]) + " and " + given[-1]
+            raise RunError(f"run: {said} {'needs' if len(given) == 1 else 'need'} a --budget")
         if not (until or "").strip():
             raise RunError("run: with no --budget, pass --until HH:MM, +6h or an ISO time")
         if until.strip() == "reset":
@@ -120,6 +126,9 @@ def start_run(name, budgets, until, readings, now=None, window="weekly", no_new_
         until_max = parse_until(until, now, None)
         if until_max <= now:
             raise RunError(f"run: --until {until.strip()} is already past; a watch-only run needs an end time ahead")
+    window = "weekly" if window is None else window
+    no_new_work = "90%" if no_new_work is None else no_new_work
+    stop = "100%" if stop is None else stop
     cp = configparser.ConfigParser(interpolation=None)
     cp["run"] = {"name": name, "started": iso_utc(now), "started_ts": f"{now:.0f}", "window": window,
                  "workflow": workflow or "", "plan": str(plan or ""), "pools": ", ".join(plan_pools or []),

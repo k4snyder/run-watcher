@@ -455,10 +455,12 @@ def judge(states, ctx):
                 out.append(finding(f"budget.no_new_work:{run['name']}", "warn", f"{run['name']}: {name} 5-hour window is at {u['used']:.0f}%, past the no-new-work line ({nnw:.0f}%).",
                                    suggest=f"runwatch brake set {run['name']} --hold --why \"no-new-work line\""))
         lo = st.get("last_ok")
-        if ctx.get("active") and ctx.get("runs") and lo and now - lo > stale_min * 60 and not str(st.get("source", "")).startswith("manual"):
+        # An old reading only hurts a budget's pace line; with only watch-only runs open, warning would be a false alarm.
+        budgeted = any(r.get("budgets") for r in ctx.get("runs") or [])
+        if ctx.get("active") and budgeted and lo and now - lo > stale_min * 60 and not str(st.get("source", "")).startswith("manual"):
             out.append(finding(f"usage.stale:{name}", "warn",
                                f"The newest real {name} reading is {fmt_duration(now - lo)} old during an open run.",
-                               facts={"rule": "no real reading for stale_reading minutes during an active run",
+                               facts={"rule": "no real reading for stale_reading minutes while a run with a budget is open",
                                       "thresholds": {"stale_reading": [stale_min, cfg.source("usage", "stale_reading")]}},
                                suggest="runplan usage --fresh"))
         if str(st.get("source", "")).startswith("manual") and st.get("set_on"):

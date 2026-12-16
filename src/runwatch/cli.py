@@ -204,7 +204,8 @@ def cmd_run(a):
             for ln in render_budget(pool, b, b.get("reserve")):
                 print(ln)
         if not run["budgets"]:
-            print(watch_only_line(run))
+            # The file's own start: a second clock read could round +2h down to 1 h 59 m.
+            print(watch_only_line(run, now=run["started_ts"]))
         print(f"brake: every agent runs `runwatch brake check {run['name']}` at start and at each check-in")
         return 0
     if a.run_cmd == "list":
@@ -215,7 +216,8 @@ def cmd_run(a):
             print("no open runs")
         else:
             for r in runs:
-                print(describe(r)[0])
+                head = describe(r)[0]
+                print(head if r["budgets"] else f"{head} · watch only")
         return 0
     if a.run_cmd == "show":
         r = load_run(a.name)
@@ -815,9 +817,10 @@ def build_parser():
                     help="POOL:+POINTS or POOL:TARGET%% (repeatable); leave out for a watch-only run when no budget was agreed")
     st.add_argument("--until", default=None,
                     help="HH:MM, +DURATION (e.g. +6h), ISO time, or reset (default reset; with no --budget give a time)")
-    st.add_argument("--window", default="weekly", choices=("weekly", "5h"))
-    st.add_argument("--no-new-work", default="90%", help="share of the budget (90%%) or plan percent (85%%abs)")
-    st.add_argument("--stop", default="100%", help="share of the budget (100%%) or plan percent (95%%abs)")
+    # No defaults here: start_run refuses these when typed without a --budget, and fills in weekly, 90%, 100% otherwise.
+    st.add_argument("--window", default=None, choices=("weekly", "5h"))
+    st.add_argument("--no-new-work", default=None, help="share of the budget (90%%) or plan percent (85%%abs)")
+    st.add_argument("--stop", default=None, help="share of the budget (100%%) or plan percent (95%%abs)")
     st.add_argument("--plan", help="run-planner plan JSON (runplan plan ... --json --out plan.json)")
     st.add_argument("--worktree", action="append", help="a worktree to watch for commits (repeatable)")
     st.add_argument("--lane", action="append", help="a glob of lane output files (repeatable; optional <stem>.pid sidecars tracked)")

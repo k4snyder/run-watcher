@@ -271,6 +271,23 @@ class RunsTests(unittest.TestCase):
             runs.start_run("night", ["claude:+5"], "reset", {}, now=NOW)
         self.assertIn("no reading for claude", str(cm.exception))
 
+    def test_watch_only_run_refuses_budget_options(self):
+        # They shape a budget's lines, so without a budget they are refused when given, even at their default values.
+        for kw, said in ((dict(window="5h"), "--window needs"), (dict(window="weekly"), "--window needs"),
+                         (dict(no_new_work="90%"), "--no-new-work needs"), (dict(stop="95%abs"), "--stop needs"),
+                         (dict(window="5h", stop="100%"), "--window and --stop need"),
+                         (dict(window="5h", no_new_work="85%abs", stop="95%abs"), "--window, --no-new-work and --stop need")):
+            with self.assertRaises(runs.RunError) as cm:
+                runs.start_run("watch", [], "+2h", {}, now=NOW, **kw)
+            self.assertEqual((str(cm.exception), cm.exception.code), (f"run: {said} a --budget", 2))
+        self.assertEqual(runs.list_runs(), [])
+        # With a budget they apply, and the ones left out keep their defaults.
+        b = runs.start_run("night", ["claude:+5"], "+2h", {"claude": {"used": 8}}, now=NOW,
+                           window="5h", stop="95%abs")["budgets"]["claude"]
+        self.assertEqual((b["window"], b["no_new_work"], b["stop"]), ("5h", "90%", "95%abs"))
+        b = runs.start_run("day", ["claude:+5"], "+2h", {"claude": {"used": 8}}, now=NOW)["budgets"]["claude"]
+        self.assertEqual((b["window"], b["no_new_work"], b["stop"]), ("weekly", "90%", "100%"))
+
     def watched_lane(self, mtime=None):
         """A plain-text lane file in its own folder; returns the --lane glob that finds it."""
         lanes = TMP / "watch-lanes"
@@ -289,7 +306,9 @@ class RunsTests(unittest.TestCase):
         ctx = {"cfg": Config(text=""), "now": NOW, "runs": runs.list_runs(), "run": None, "active": True,
                "pools": {"claude": {"probe": "claude", "type": "", "windows": [], "reserve": 15.0, "min_credits": None}},
                "pools_src": "test", "brake_dir": TMP / "state" / "brake", "state": {}, "readings": {}}
-        st = {"left": 60.0, "credits": None, "source": "claude", "warn": "", "installed": True, "at": NOW, "last_ok": NOW,
+        # A three-hour-old reading too: with no budget open, it is no alarm.
+        st = {"left": 60.0, "credits": None, "source": "claude", "warn": "", "installed": True,
+              "at": NOW - 3 * 3600, "last_ok": NOW - 3 * 3600,
               "windows": [{"label": "5h", "left": 70.0, "reset_ts": NOW + 3600},
                           {"label": "week", "left": 60.0, "reset_ts": NOW + 86400}]}
         self.assertEqual(usage.judge({"claude": st}, ctx), [])
@@ -319,9 +338,16 @@ class RunsTests(unittest.TestCase):
         r = run("run", "start", "night", "--budget", "claude:+5", "--reading", "claude:8")
         self.assertEqual(r.returncode, 2)
         self.assertIn("--until reset needs a reading with a reset time", r.stderr)
+        # Options that shape a budget are refused without one, even when typed at their default values.
+        r = run("run", "start", "watch", "--until", "+2h", "--window", "weekly")
+        self.assertEqual((r.returncode, r.stderr.strip().splitlines()[-1]), (2, "run: --window needs a --budget"))
+        r = run("run", "start", "watch", "--until", "+2h", "--no-new-work", "90%", "--stop", "100%")
+        self.assertEqual((r.returncode, r.stderr.strip().splitlines()[-1]),
+                         (2, "run: --no-new-work and --stop need a --budget"))
         r = run("run", "start", "watch", "--until", "+2h", "--lane", self.watched_lane())
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("run watch started; file ", r.stdout)
+        # The length is the run file's end minus its start, so it cannot drift with the clock.
         self.assertIn("(2 h): no budget, so no pace line; lanes, worktrees, PIDs and the brake are still watched", r.stdout)
         self.assertNotIn("checkpoints", r.stdout)
         self.assertIn("`runwatch brake check watch`", r.stdout)
@@ -335,6 +361,14 @@ class RunsTests(unittest.TestCase):
         self.assertIn("1 lane writing", st.stdout)
         js = json.loads(run("status", "--only", "runs", "--json").stdout)
         self.assertEqual((js["runs"], js["findings"]), (["watch"], []))
+        # `run list` marks the watch-only run the way `status` does; a run with a budget keeps its plain line.
+        r = run("run", "start", "night", "--budget", "claude:+5", "--until", "+2h", "--reading", "claude:8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        heads = run("run", "list").stdout.splitlines()
+        self.assertEqual([h.split(" · ")[0] for h in heads], ["night", "watch"])
+        self.assertTrue(heads[0].endswith(" left)"), heads[0])
+        self.assertTrue(heads[1].endswith(" left) · watch only"), heads[1])
+        self.assertEqual(run("run", "end", "night", "--reading", "claude:9").returncode, 0)
         end = run("run", "end", "watch")
         self.assertEqual(end.returncode, 0, end.stderr)
         self.assertIn("no budget (watch only), so there is no target to compare", end.stdout)

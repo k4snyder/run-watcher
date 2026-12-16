@@ -18,7 +18,7 @@ Reads fail soft: an error becomes `probe.failed:<name>` (INFO, WARN after 3 in a
 | Key | Severity | Fires when | Config |
 |---|---|---|---|
 | `usage.reserve:<pool>` | WARN | a window is under the pool's reserve | pool `reserve` (15) |
-| `usage.stale:<pool>` | WARN / INFO | newest real reading older than 2 h during an active run (WARN), or manual budget older than 7 days (INFO) | `[usage] stale_reading` |
+| `usage.stale:<pool>` | WARN / INFO | newest real reading older than 2 h while a run with a budget is open (WARN), or manual budget older than 7 days (INFO) | `[usage] stale_reading` |
 | `usage.window5h:<pool>` | WARN | a 5-hour window under 10% left, resetting more than 60 min away | `[usage] window5h_low` |
 | `usage.on_credits:<pool>` | INFO / WARN | Codex past its plan limit on bought credits / under `min_credits` | pool `min_credits` |
 | `usage.rate:<pool>` | CRIT | Claude burn over the last hour above the ceiling | `[usage] rate_max` (4 pts/h) |
