@@ -1,0 +1,11 @@
+# Keeps the GitHub Actions this repo's workflows use up to date: at most one small pull request a month,
+# which the Tests workflow checks like any other. The package itself has no dependencies to watch.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
