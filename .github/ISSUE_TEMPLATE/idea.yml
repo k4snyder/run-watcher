@@ -1,0 +1,25 @@
+name: Idea or improvement
+description: Something runwatch should do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The situation and what gets in the way today. Start from the problem, not the fix.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help
+      description: How it could work, if you have an idea. Example commands or output are welcome.
+  - type: textarea
+    id: done
+    attributes:
+      label: How we would know it works
+      description: What "done" looks like, for example a command and what it should print.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you do instead today
