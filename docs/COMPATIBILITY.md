@@ -35,8 +35,18 @@ Tested CLI versions: Claude Code 2.1.339, agy 1.5.28, codex-cli 0.167.0, grok 1.
 
 User level only: never `sudo`, never a system daemon, never admin. `install` never sets the service up by itself.
 
+## Claude Code hooks
+
+`runwatch install --hooks` writes the hooks in exec form (`command` plus `args`, no shell), which needs Claude Code 2.1.139 or later. They follow Claude Code's hooks reference as read in December 2026: `PreToolUse` answers with `permissionDecision: "deny"` and a reason, `SessionStart` and `UserPromptSubmit` print plain text that Claude Code adds as context, and every hook exits 0.
+
+| Platform | The hook's `command` |
+|---|---|
+| macOS, Linux | the `runwatch` link in `~/.local/bin` (else the checkout's `bin/runwatch`, else the `runwatch` on `PATH`) |
+| Windows | `runwatch.exe` when a package installed one; otherwise `python.exe` with the `runwatch` script as the first argument, because exec form cannot start `runwatch.cmd` |
+
 ## Not yet verified live
 
 - Windows: the ctypes readers, the msvcrt lock, the Task Scheduler task and the Run-key fallback are covered by fixtures and CI only.
 - Linux: the `/proc` and `/sys` readers and the systemd unit are covered by fixtures and CI only.
 - The phone push hook has been tested only against a fixture hook script.
+- The Claude Code hooks: Claude Code 2.1.346 on macOS has read settings that `runwatch install --hooks --write` wrote and run the `SessionStart` hook from them (through the zero-token `claude -p /usage`). The `PreToolUse` and `UserPromptSubmit` hooks are tested against synthetic hook input (the documented JSON on stdin) and the CLI, not yet inside a live Claude Code session. On Windows the `python.exe` form is covered by CI only.

@@ -46,6 +46,7 @@ Runs under 30 minutes, or a single inline task, do not need a watcher. Say so an
    Paste what it prints (the budget, checkpoints and lines, or the watch-only line) into the run's state notes.
 3. Make sure the watcher runs: `runwatch daemon --ensure`. It returns at once and does nothing if a
    watcher is already running, service or not. Use `runwatch daemon --stop` to stop a detached watcher.
+   With the Claude Code hooks wired (section 5), every new session already does this.
 4. Put the brake line (section 5) in every agent prompt of the run.
 5. If `runwatch doctor --no-probes` shows `push: no hook configured`, say so in one line and offer `runwatch test-alert --push`
    once the user has set one up.
@@ -77,7 +78,8 @@ A pool may carry the owner's spend goal (`runwatch status` shows `goal T% used b
 ## 4. Relaying alerts
 
 One plain sentence per alert, taken from the alert's sentence, then the suggested command, unrun.
-Before acting on anything surprising: `runwatch explain KEY`.
+Before acting on anything surprising: `runwatch explain KEY`. With the Claude Code hooks wired, new WARN
+and CRIT lines also arrive as context with the user's next prompt; relay those the same way.
 
 ## 5. The brake
 
@@ -98,6 +100,20 @@ Exit 30 (or "all.hold" / "RUN.hold" listed): finish the step you are on, start n
 
 Worker agents only run `runwatch brake check RUN`; they do not need this skill.
 
+### The Claude Code hooks (opt-in)
+
+With the hooks wired, Claude Code checks the brake itself. Before a call that starts new work (a subagent, a
+workflow, a background command, or a headless `claude -p`, `codex exec`, `agy -p` or `grok -p` run), a hold
+or stop that applies to the session blocks the call and returns the brake's message. A brake on `all` applies
+to every session. A brake on a run applies to a session that works in one of the run's `--worktree` folders,
+was started with `RUNWATCH_RUN=RUN`, or ran `runwatch run start RUN` or `runwatch brake check RUN` itself.
+
+- `runwatch doctor` says whether they are wired. If they are not and a long run is starting, offer them once:
+  show what `runwatch install --hooks` prints. Write them with `runwatch install --hooks --write user` only
+  after the user's yes, because it changes their Claude Code settings.
+- A blocked call is the brake working. Say so, then do what the brake line says. Keep the brake line in every
+  agent prompt anyway: it reaches agents of other CLIs and sessions without the hooks.
+
 ## 6. End of the run
 
 `runwatch run end NAME`, then open the report with target against actual (a watch-only run has no target and says so). If a detached watcher is no longer needed, stop it with `runwatch daemon --stop`.
@@ -105,6 +121,7 @@ Worker agents only run `runwatch brake check RUN`; they do not need this skill.
 ## 7. Never
 
 - pull or lift the brake on your own judgment;
+- work around a call the hooks blocked: no other tool, no lifting the brake, no editing the brake folder;
 - invent a budget the user did not agree (open the run without `--budget` instead);
 - kill or pause processes;
 - delete or move files to free disk (name the user's check instead, such as `tmutil listlocalsnapshots /` on macOS);

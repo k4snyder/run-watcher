@@ -74,7 +74,7 @@ What `runwatch install` does in one shot:
 3. If `~/.local/bin` isn't on `PATH` yet, wires the skills to the full binary path so agents work without a shell restart.
 4. Seeds `~/.config/run-watcher/watch.ini` from [watch.example.ini](src/runwatch/assets/watch.example.ini) on first run.
 
-It does **not** start the daemon or install a service. That is a separate command you run yourself: `runwatch service install`.
+It does **not** start the daemon or install a service. That is a separate command you run yourself: `runwatch service install`. Nor does it wire the Claude Code hooks: `runwatch install --hooks` prints them (see [Claude Code hooks](#claude-code-hooks-opt-in)).
 
 Need project-local skills instead? Run `runwatch install --project` (writes `.claude/skills/run-watcher` and `.agents/skills/run-watcher`). Preview anything with `--dry-run`.
 
@@ -203,10 +203,33 @@ Exit 30 (or "all.hold" / "RUN.hold" listed): finish the step you are on, start n
 
 The files live in `~/.local/state/run-watcher/brake/` (`brake_dir` in `watch.ini`). A plain `ls` works even where `runwatch` is not installed.
 
+## Claude Code hooks (opt-in)
+
+The brake line works only if an agent remembers to run it, and alerts reach an agent only if it asks. With Claude Code, the harness can do both on every call instead. There are three hooks, and nothing runs until you wire them:
+
+| Hook | Claude Code event | What it does |
+|---|---|---|
+| `runwatch hook pre-tool` | `PreToolUse` on `Agent`, `Task`, `Workflow`, `Bash`, `PowerShell` | Before a call that starts new work (a subagent, a workflow, a background command, or a headless `claude -p`, `codex exec`, `agy -p` or `grok -p` run), it makes the same check as `runwatch brake check`. On hold or stop it blocks the call and returns the brake's message. On go it says nothing. |
+| `runwatch hook session-start` | `SessionStart` | `runwatch daemon --ensure`: starts the watcher when it is not running and prints one line only when it did. |
+| `runwatch hook prompt` | `UserPromptSubmit` | Adds the WARN and CRIT alert lines since the last prompt (what `runwatch tail --min warn` reads) and any brake change as context: four alert lines at most (`--max`) and a count of the rest, and nothing when nothing is new. |
+
+```bash
+runwatch install --hooks                 # print the settings fragment and where it belongs; writes nothing
+runwatch install --hooks --write user    # merge it into ~/.claude/settings.json (or --write local, or a .json path)
+runwatch doctor                          # says whether the hooks are wired
+runwatch uninstall                       # takes runwatch's hook entries out again, and nothing else
+```
+
+`--write` keeps every other hook in the file, replaces only runwatch's own entries, keeps a `.runwatch-backup` copy, and refuses a file it cannot parse. The fragment runs this machine's `runwatch` by its full path without a shell (a hook with `args`, Claude Code 2.1.139 or later), so keep it out of a settings file you share.
+
+**Which brakes a session obeys.** A brake on `all` applies to every session. A brake on a run applies to the sessions that belong to it. A session belongs to a run when it works inside one of the run's `--worktree` folders, was started with `RUNWATCH_RUN=RUN` (commas for several), or ran `runwatch run start RUN` or `runwatch brake check RUN` itself. Its subagents share the session. Calls that start nothing new still run under a brake, so an agent can finish its step, commit and write its handoff. Under a hold each agent is told once; under a stop it is told on every call.
+
+The hooks only read. They never set or lift a brake, run no usage probe and spend no tokens. If the watcher's state cannot be read, the call goes ahead with a note that says so: a broken watcher never stalls a session. The watcher's own `claude -p /usage` probe starts Claude Code too, so the hooks do nothing inside the watcher's processes (`RUNWATCH_DAEMON=1`). Keep the brake line in agent prompts anyway, because it also reaches agents of other CLIs and sessions without the hooks.
+
 ## Keep it running
 
 ```bash
-runwatch daemon --ensure      # start it detached if it is not running; returns at once (good for hooks)
+runwatch daemon --ensure      # start it detached if it is not running; returns at once (the SessionStart hook runs this)
 runwatch daemon --stop        # stop the detached daemon cleanly
 runwatch service install      # or: start it at every login
 runwatch service status       # installed? loaded? last tick, last line
@@ -273,9 +296,11 @@ runwatch tail --follow --min warn     # alert lines for a session monitor (--sin
 runwatch test-alert --push            # one INFO line through every sink, and the phone hook
 runwatch replay DIR --start PCT --reset ISO                 # replay Claude logs (--every 15m, --since, --until)
 runwatch config                       # path to watch.ini (--show prints it)
-runwatch doctor                       # check CLI, PATH, skills, config, probes, daemon, service, push hook
+runwatch install --hooks [--write user|local|FILE]          # Claude Code hooks: print the settings fragment, or merge it into one file
+runwatch hook pre-tool | session-start | prompt             # what those hooks run (Claude Code's hook JSON on stdin; always exit 0)
+runwatch doctor                       # check CLI, PATH, skills, config, probes, daemon, service, push hook, Claude Code hooks
 runwatch update                       # pull latest (git install) and re-sync all skill copies
-runwatch uninstall                    # remove managed skills & CLI link (--purge also removes watch.ini, state, cache, and checkout)
+runwatch uninstall                    # remove managed skills, runwatch's hook entries & CLI link (--purge also removes watch.ini, state, cache, and checkout)
 ```
 
 Every command takes `--json` and `--config PATH`; probe commands (`status`, `explain`, `doctor`, `run start`/`end`) also take `--fresh` (ignore probe caches).
@@ -285,6 +310,7 @@ Every command takes `--json` and `--config PATH`; probe commands (`status`, `exp
 - **Never pulls the brake.** Not at CRIT, not at 1 GB of disk. It repeats the suggestion every 15 minutes; a human runs it.
 - **Never kills or pauses a process.** It tells you a lane is stuck. What happens next is yours.
 - **Never deletes, moves or edits files** — not to free disk, not in a worktree, not a run's output.
+- **Changes Claude Code's settings only when you ask.** `runwatch install --hooks` prints; only `--write` merges into a settings file (with a backup), and `runwatch uninstall` takes out runwatch's own entries and nothing else.
 - **Never spends model tokens.** Usage probes are the vendor CLIs' own zero-token usage commands; everything else is local files and OS calls.
 - **No cloud, no telemetry, no listening socket.** Nothing leaves the machine except the alert sentence, and only to a hook you set up.
 - **No `sudo`, no system daemon, no admin.** The service is per user on macOS, Linux and Windows, and only on your own `runwatch service install`.
@@ -292,7 +318,7 @@ Every command takes `--json` and `--config PATH`; probe commands (`status`, `exp
 - **Does not see what is not on this machine.** Usage from other machines, web chats and cloud sessions is not in local logs; the next real reading corrects the estimate, and `explain` says so.
 - **Platform notes:** host health is read on macOS, Linux and Windows. Windows has no load average (it uses percent CPU busy) and no thermal reading. Burn from local logs is Claude Code only; Codex, `agy` and Grok use plan readings. Grok has no usage command and uses run-planner's manual budget.
 
-Where things live: settings in `~/.config/run-watcher/watch.ini`; alerts, state, runs and brakes in `~/.local/state/run-watcher/`; probe caches in `~/.cache/run-watcher/`.
+Where things live: settings in `~/.config/run-watcher/watch.ini`; alerts, state, runs and brakes in `~/.local/state/run-watcher/`; probe caches in `~/.cache/run-watcher/`. With the hooks wired, each Claude Code session keeps a few small notes (the runs it joined, where its last prompt left off) in `~/.local/state/run-watcher/hook-sessions/`, which are forgotten after two weeks untouched.
 
 ## Development & Tests
 
