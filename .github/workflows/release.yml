@@ -1,0 +1,40 @@
+name: Release
+
+# After Tests pass on a push to main: if pyproject.toml names a version that has no release yet,
+# tag that commit vX.Y.Z and publish a release whose notes list the pull requests since the last one.
+# Bumping the version in a pull request is the whole release step; a commit that keeps the version releases nothing.
+on:
+  workflow_run:
+    workflows: [Tests]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # Only a green run from a push to main: never a pull request, a failed run or a fork.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Tag and release a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          NAME: ${{ github.event.repository.name }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already released; nothing to do."
+            exit 0
+          fi
+          gh release create "$tag" --target "$SHA" --title "$NAME $tag" --generate-notes --latest
+          echo "Released $tag at $SHA."
