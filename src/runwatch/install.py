@@ -230,7 +230,7 @@ def render_skill_md(skill_cmd):
     quoted = f'"{skill_cmd}"' if os.name == "nt" and " " in skill_cmd else shlex.quote(skill_cmd)
     # Strip the "if not on PATH" note since every command in this copy is wired to the full binary path.
     text = re.sub(r"(?m)^\*\(If `runwatch` is not on `PATH`[^\n]*\)\*\n+", "", text)
-    subcmds = r"(?:status|explain|daemon|service|tail|run|brake|install|update|uninstall|doctor|config|test-alert|replay)"
+    subcmds = r"(?:status|explain|daemon|service|tail|run|brake|hook|install|update|uninstall|doctor|config|test-alert|replay)"
     text = re.sub(rf"(?m)^([ \t]*)runwatch (?={subcmds}\b)", lambda m: f"{m.group(1)}{quoted} ", text)
     text = re.sub(rf"`runwatch (?={subcmds}\b)", lambda _: f"`{quoted} ", text)
     return text
@@ -411,7 +411,7 @@ def update(installed_fn=None, env_path=None, runner=None):
 
 
 def uninstall(project=None, purge=False):
-    """Remove managed skill copies and owned CLI link/data cleanly."""
+    """Remove managed skill copies, runwatch's Claude Code hook entries, and owned CLI link/data cleanly."""
     removed = []
     warnings = []
     if project:
@@ -419,7 +419,11 @@ def uninstall(project=None, purge=False):
             if dest.exists() and (dest / STAMP_NAME).exists():
                 shutil.rmtree(dest)
                 removed.append(f"skill:{label} ({dest})")
+        _unwire_into(_hook_candidates(project=project, user=False, recorded=False), removed, warnings)
         return {"removed": removed, "warnings": warnings}
+
+    # Hooks first: they call the CLI removed below, and their record lives in the state purged below.
+    _unwire_into(_hook_candidates(), removed, warnings)
 
     # Warn if a user service is still installed before removing binaries or state.
     try:
@@ -552,4 +556,351 @@ def doctor(installed_fn=None, env_path=None, config_path=None, cwd=None):
         "config_secrets": secrets,
         "clis": clis,
         "project_skills": project_skills,
+        "hooks": hooks_report(cwd=cwd_path if cwd_path is not None and cwd_path != home_path else None),
     }
+
+
+# ---------------------------------------------------------------- Claude Code hooks (opt-in)
+
+# (Claude Code event, `runwatch hook` name, timeout in seconds). PreToolUse gets hooks.MATCHER.
+HOOK_SPECS = (("PreToolUse", "pre-tool", 10), ("SessionStart", "session-start", 15), ("UserPromptSubmit", "prompt", 10))
+HOOKS_RECORD = "hooks-wired.json"   # in state_dir(): the settings files `install --hooks --write` changed
+BACKUP_SUFFIX = ".runwatch-backup"
+
+
+def claude_settings_paths(project=None):
+    """Claude Code's settings files: user (every project), local (one project, just you), project (shared)."""
+    proj = Path(os.path.abspath(Path(project or ".").expanduser()))
+    return {"user": user_home() / ".claude" / "settings.json",
+            "local": proj / ".claude" / "settings.local.json",
+            "project": proj / ".claude" / "settings.json"}
+
+
+def hook_command():
+    """(command, leading args) that run this runwatch from a hook in exec form: no shell, no PATH lookup."""
+    if os.name == "nt":
+        found = shutil.which("runwatch")
+        if found and found.lower().endswith(".exe"):
+            return found, []  # a package's console script is a real .exe
+        # runwatch.cmd cannot be spawned without a shell, so run the script with python.exe (pythonw has no stdout).
+        py = Path(sys.executable)
+        if py.name.lower() == "pythonw.exe" and py.with_name("python.exe").exists():
+            py = py.with_name("python.exe")
+        from .service import entry_script
+        return str(py), [str(entry_script())]
+    link = _cli_entry_path(bin_dir())
+    if link.exists():
+        return str(link), []
+    repo = _repo_root()
+    if repo is not None:
+        return str(repo / "bin" / "runwatch"), []
+    found = shutil.which("runwatch")
+    return str(found or Path(sys.argv[0]).resolve()), []
+
+
+def hooks_fragment(config=None):
+    """The settings fragment: {"hooks": {event: [matcher group]}} for the three runwatch hooks."""
+    from .hooks import MATCHER
+    cmd, lead = hook_command()
+    extra = ["--config", os.path.abspath(Path(config).expanduser())] if config else []
+    out = {}
+    for event, name, timeout in HOOK_SPECS:
+        group = {"matcher": MATCHER} if event == "PreToolUse" else {}
+        group["hooks"] = [{"type": "command", "command": cmd, "args": lead + ["hook", name] + extra,
+                           "timeout": timeout}]
+        out[event] = [group]
+    return {"hooks": out}
+
+
+def runwatch_hook_of(handler):
+    """The runwatch hook ('pre-tool', 'session-start', 'prompt') a settings handler runs; None for any other."""
+    from .hooks import EVENTS, _base
+    if not isinstance(handler, dict) or handler.get("type", "command") != "command":
+        return None
+    cmd = handler.get("command")
+    if not isinstance(cmd, str):
+        return None
+    if isinstance(handler.get("args"), list):
+        words = [cmd] + [str(x) for x in handler["args"]]
+    else:
+        try:
+            words = shlex.split(cmd, posix=os.name != "nt")
+        except ValueError:
+            words = cmd.split()
+    words = [w.strip("'\"") for w in words]
+    for i in range(len(words) - 2):
+        if _base(words[i]) == "runwatch" and words[i + 1] == "hook" and words[i + 2] in EVENTS:
+            return words[i + 2]
+    return None
+
+
+def _handler_program(handler):
+    """The runwatch program a handler runs: its command, or the script after python on Windows."""
+    cmd = handler.get("command") or ""
+    args = handler.get("args") if isinstance(handler.get("args"), list) else None
+    if args is None:
+        try:
+            words = shlex.split(cmd, posix=os.name != "nt")
+        except ValueError:
+            words = cmd.split()
+        cmd, args = (words[0], words[1:]) if words else ("", [])
+    from .hooks import _base
+    if _base(cmd) != "runwatch" and args and _base(str(args[0])) == "runwatch":
+        return str(args[0]).strip("'\"")
+    return cmd.strip("'\"")
+
+
+def _read_settings(path):
+    """The JSON object in a settings file ({} when it is missing or empty). Raises ValueError for anything else."""
+    try:
+        text = Path(path).read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return {}
+    if not text.strip():
+        return {}
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("not a JSON object")
+    return data
+
+
+def _write_settings(path, data):
+    """Replace a settings file (through a symlink, to its target), keeping a backup and the file's mode."""
+    p = Path(path)
+    target = p.resolve() if p.is_symlink() else p
+    target.parent.mkdir(parents=True, exist_ok=True)
+    backup = None
+    if target.exists():
+        backup = target.with_name(target.name + BACKUP_SUFFIX)
+        shutil.copy2(target, backup)
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        if backup is not None:
+            shutil.copymode(backup, tmp)
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return backup
+
+
+def _strip_runwatch(settings):
+    """Take runwatch's hook handlers out of a settings object in place. -> how many. Leaves every other handler,
+    and drops only the matcher groups, event lists and "hooks" object that taking them out left empty."""
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict):
+        return 0
+    removed = 0
+    for event in list(hooks):
+        groups = hooks[event]
+        if not isinstance(groups, list):
+            continue
+        kept_groups, emptied = [], 0
+        for g in groups:
+            inner = g.get("hooks") if isinstance(g, dict) else None
+            if not isinstance(inner, list):
+                kept_groups.append(g)
+                continue
+            kept = [h for h in inner if runwatch_hook_of(h) is None]
+            n = len(inner) - len(kept)
+            removed += n
+            if n and not kept:
+                emptied += 1
+                continue
+            if n:
+                g["hooks"] = kept
+            kept_groups.append(g)
+        if emptied and not kept_groups:
+            del hooks[event]
+        else:
+            hooks[event] = kept_groups
+    if removed and not hooks:
+        del settings["hooks"]
+    return removed
+
+
+def _record_path():
+    return state_dir() / HOOKS_RECORD
+
+
+def _record():
+    """{"files": settings files holding runwatch's hooks, "created": the ones runwatch created}."""
+    from .util import read_json
+    rec = read_json(_record_path(), {})
+    rec = rec if isinstance(rec, dict) else {}
+    out = {}
+    for key in ("files", "created"):
+        v = rec.get(key)
+        out[key] = [str(f) for f in v if isinstance(f, str)] if isinstance(v, list) else []
+    return out
+
+
+def _recorded_files():
+    return _record()["files"]
+
+
+def _was_created(path):
+    return any(_same_file(f, path) for f in _record()["created"])
+
+
+def _set_recorded(path, present, created=False):
+    from .util import atomic_write
+    rec = _record()
+    files = [f for f in rec["files"] if not _same_file(f, path)]
+    made = [f for f in rec["created"] if not _same_file(f, path)]
+    if present:
+        files.append(str(path))
+        if created or len(made) != len(rec["created"]):
+            made.append(str(path))
+    try:
+        if files:
+            atomic_write(_record_path(), json.dumps({"files": files, "created": made}, indent=2) + "\n")
+        elif _record_path().exists():
+            _record_path().unlink()
+    except OSError:
+        pass
+
+
+def _same_file(a, b):
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+
+def _hook_candidates(project=None, user=True, recorded=True):
+    """Settings files that may hold runwatch's hooks, without duplicates."""
+    paths = claude_settings_paths(project)
+    out = []
+    cands = ([paths["user"]] if user else []) + ([paths["local"], paths["project"]] if project else [])
+    cands += [Path(f) for f in _recorded_files()] if recorded else []
+    for p in cands:
+        if not any(_same_file(p, q) for q in out):
+            out.append(p)
+    return out
+
+
+def settings_target(target, project=None):
+    """The settings file `--write TARGET` means: user, local, or a path to a .json file."""
+    paths = claude_settings_paths(project)
+    if target in ("user", "local"):
+        return paths[target]
+    p = Path(target).expanduser()
+    if p.suffix.lower() != ".json":
+        raise SystemExit("install: --write takes user, local, or the path of a Claude Code settings .json file")
+    return Path(os.path.abspath(p))
+
+
+def wire_hooks(target, project=None, config=None, dry_run=False):
+    """Merge the fragment into one settings file: replaces runwatch's own entries, keeps every other hook."""
+    import copy
+    path = settings_target(target, project)
+    fragment = hooks_fragment(config)
+    try:
+        settings = _read_settings(path)
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"install: {path} could not be read as JSON ({e}); nothing was written. "
+                         "Fix it or add the fragment from `runwatch install --hooks` by hand.")
+    new = copy.deepcopy(settings)
+    _strip_runwatch(new)
+    hooks = new.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        raise SystemExit(f"install: \"hooks\" in {path} is not an object; nothing was written")
+    for event, groups in fragment["hooks"].items():
+        current = hooks.setdefault(event, [])
+        if not isinstance(current, list):
+            raise SystemExit(f"install: \"hooks\".\"{event}\" in {path} is not a list; nothing was written")
+        current.extend(groups)
+    changed = json.dumps(new) != json.dumps(settings)
+    existed = Path(path).exists()
+    backup = None
+    if changed and not dry_run:
+        backup = _write_settings(path, new)
+    if not dry_run:
+        _set_recorded(path, True, created=changed and not existed)
+    return {"path": str(path), "changed": changed, "dry_run": dry_run, "created": changed and not existed,
+            "backup": str(backup) if backup else None, "fragment": fragment}
+
+
+def unwire_hooks(path, dry_run=False):
+    """Take runwatch's hook entries out of one settings file; a file runwatch created and left empty goes too.
+    -> {"path", "removed", "backup", "deleted", "error"}."""
+    out = {"path": str(path), "removed": 0, "backup": None, "deleted": False, "error": None}
+    try:
+        settings = _read_settings(path)
+    except (OSError, ValueError) as e:
+        out["error"] = f"{path} could not be read as JSON ({e}); runwatch's hook entries, if any, were left in it"
+        return out
+    out["removed"] = _strip_runwatch(settings)
+    if out["removed"] and not dry_run:
+        if not settings and _was_created(path):
+            Path(path).unlink()
+            out["deleted"] = True
+            if Path(path).parent.name == ".claude":
+                try:
+                    Path(path).parent.rmdir()  # only when nothing else is in it
+                except OSError:
+                    pass
+        else:
+            backup = _write_settings(path, settings)
+            out["backup"] = str(backup) if backup else None
+    if not dry_run:
+        _set_recorded(path, False)
+    return out
+
+
+def _unwire_into(paths, removed, warnings):
+    for p in paths:
+        if not Path(p).exists():
+            if any(_same_file(p, f) for f in _recorded_files()):
+                _set_recorded(p, False)
+            continue
+        res = unwire_hooks(p)
+        if res["error"]:
+            warnings.append(res["error"])
+        elif res["deleted"]:
+            removed.append(f"hooks ({p}, which runwatch had created)")
+        elif res["removed"]:
+            removed.append(f"hooks ({res['removed']} entries from {p}; backup {res['backup']})")
+
+
+def hooks_report(cwd=None):
+    """Whether runwatch's Claude Code hooks are wired, read from the settings files Claude Code reads."""
+    from .hooks import EVENTS
+    want = {name: event for event, name, _ in HOOK_SPECS}
+    files, wired, misplaced, stale, errors, disabled = [], {}, [], [], [], []
+    for p in _hook_candidates(project=cwd):
+        if not p.exists():
+            continue
+        try:
+            settings = _read_settings(p)
+        except (OSError, ValueError) as e:
+            errors.append(f"{p} could not be read as JSON ({e})")
+            continue
+        if settings.get("disableAllHooks") is True:
+            disabled.append(str(p))
+        found = {}
+        hooks = settings.get("hooks") if isinstance(settings.get("hooks"), dict) else {}
+        for event, groups in hooks.items():
+            for g in groups if isinstance(groups, list) else []:
+                for h in (g.get("hooks") if isinstance(g, dict) and isinstance(g.get("hooks"), list) else []):
+                    name = runwatch_hook_of(h)
+                    if name is None:
+                        continue
+                    if want.get(name) != event:
+                        misplaced.append(f"`runwatch hook {name}` is under {event} in {p} (it belongs under {want[name]})")
+                        continue
+                    found[name] = event
+                    wired.setdefault(name, str(p))
+                    prog = _handler_program(h)
+                    gone = (not shutil.which(prog)) if not os.path.isabs(prog) else not Path(prog).exists()
+                    if gone and prog not in stale:
+                        stale.append(prog)
+        if found:
+            files.append({"path": str(p), "hooks": sorted(found, key=EVENTS.index)})
+    names = [n for n in EVENTS if n in wired]
+    state = "wired" if len(names) == len(EVENTS) else ("partly wired" if names else "not wired")
+    return {"state": state, "wired": names, "missing": [n for n in EVENTS if n not in wired], "files": files,
+            "misplaced": misplaced, "stale": stale, "errors": errors, "disabled": disabled}

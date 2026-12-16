@@ -18,6 +18,10 @@ from .util import iso_utc
 
 NAME_RX = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 GO, HOLD, STOP = 0, 30, 31
+LEVELS = {GO: "go", HOLD: "hold", STOP: "stop"}
+# What `runwatch brake check` prints; the Claude Code hooks return the same words.
+MESSAGES = {GO: "go", HOLD: "hold: finish the step you are on, start nothing new",
+            STOP: "stop: commit or note your work, write your handoff, return"}
 
 
 class BrakeRefused(SystemExit):
