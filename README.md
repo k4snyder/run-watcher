@@ -81,7 +81,7 @@ Need project-local skills instead? Run `runwatch install --project` (writes `.cl
 ## How it watches
 
 - **Probes read, judges decide.** Each probe has a part that touches the machine and a pure part that holds the thresholds. A probe that fails says so and never stops the others.
-- **Usage pace against a named budget.** `runwatch run start night-run --budget claude:+20 --until 07:00` gives you a pace line, checkpoints, a no-new-work line and a stop line. Plan readings come from `runplan usage --json` when run-planner is installed, else from the same zero-token probes (`claude`, `agy`, `codex`). Claude Code's local logs fill in the minutes between readings.
+- **Usage pace against a named budget.** `runwatch run start night-run --budget claude:+20 --until 07:00` gives you a pace line, checkpoints, a no-new-work line and a stop line. Plan readings come from `runplan usage --json` when run-planner is installed, else from the same zero-token probes (`claude`, `agy`, `codex`). Claude Code's local logs fill in the minutes between readings. With no budget agreed, `runwatch run start night-run --until 07:00` opens a watch-only run: no pace line, and its lanes, worktrees, PIDs and the brake are still watched.
 - **Who is spending.** The top run, the biggest contexts, idle agents about to pay a cache reload.
 - **Machine health.** Free disk, memory and swap, thermal limits, load, battery. macOS, Linux and Windows. Low disk means under both a GB line and a percent line, so a 2 TB disk and a 256 GB disk both behave.
 - **Stuck work.** A lane that stopped writing, an empty result after a timeout, a worktree with no new commit, agents still working after a stop brake.
@@ -261,6 +261,7 @@ runwatch status                       # one look: usage pace, who is spending, h
 runwatch status --only host           # one group: usage, spend, host, runs or ext
 runwatch explain usage.pace:claude    # why one alert fired (or `explain last`)
 runwatch run start NAME --budget claude:+20 --until 07:00   # a named budget (--until HH:MM, +6h, ISO, or reset); also --plan, --worktree, --lane, --pid, --workflow
+runwatch run start NAME --until +6h --lane 'out/*.json'     # watch only, no budget agreed: no pace line; lanes, worktrees, PIDs and the brake (--until is required)
 runwatch run list | show NAME | end NAME                    # open runs · one run · target vs actual, then archive
 runwatch brake set NAME|all [--hold] --why "..."            # a human decides (agents add --owner-said "...")
 runwatch brake lift NAME|all [--hold]

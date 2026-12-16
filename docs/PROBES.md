@@ -18,7 +18,7 @@ Reads fail soft: an error becomes `probe.failed:<name>` (INFO, WARN after 3 in a
 | Key | Severity | Fires when | Config |
 |---|---|---|---|
 | `usage.reserve:<pool>` | WARN | a window is under the pool's reserve | pool `reserve` (15) |
-| `usage.stale:<pool>` | WARN / INFO | newest real reading older than 2 h during an active run (WARN), or manual budget older than 7 days (INFO) | `[usage] stale_reading` |
+| `usage.stale:<pool>` | WARN / INFO | newest real reading older than 2 h while a run with a budget is open (WARN), or manual budget older than 7 days (INFO) | `[usage] stale_reading` |
 | `usage.window5h:<pool>` | WARN | a 5-hour window under 10% left, resetting more than 60 min away | `[usage] window5h_low` |
 | `usage.on_credits:<pool>` | INFO / WARN | Codex past its plan limit on bought credits / under `min_credits` | pool `min_credits` |
 | `usage.rate:<pool>` | CRIT | Claude burn over the last hour above the ceiling | `[usage] rate_max` (4 pts/h) |
@@ -35,9 +35,10 @@ Reads fail soft: an error becomes `probe.failed:<name>` (INFO, WARN after 3 in a
 | `spend.context:<agent>` | WARN | a live agent over 300k tokens of context | `[spend] context_warn_k` |
 | `runs.agent_quiet:<run>` | WARN | open run, none of its agents wrote for 15 min (counted from run start if none ever wrote) | `[runs] agent_quiet` |
 | `runs.brake_ignored:<run>` | WARN / CRIT | a stop brake applied 10 / 20 min and the run's agents still write | `[runs] brake_ignored` |
-| `runs.lane_quiet:<lane>` | WARN / CRIT | a lane's output has not grown for 10 / 20 min (tracked via `--lane`; works with or without `.pid` sidecars) | `[runs] lane_quiet_*` |
+| `runs.lane_quiet:<lane>` | WARN / CRIT | a lane's output has not grown for 10 / 20 min (tracked via `--lane`; works with or without `.pid` sidecars). A lane that [counts as finished](#when-a-lane-counts-as-finished) is not flagged | `[runs] lane_quiet_*` |
 | `runs.lane_empty:<lane>` | WARN | lane exited (or aged empty) and its result is empty (0 bytes, `{}`, `[]`, bad JSON, empty `result`) | |
 | `runs.lane_dead:<lane>` | WARN | tracked `--pid` or `<stem>.pid` sidecar process is gone without a valid result file | |
+| `runs.lane_failed:<lane>` | WARN | the lane's final result says it failed (an `error…` subtype, `is_error` true, or a failed `status` or `state`); see [when a lane counts as finished](#when-a-lane-counts-as-finished) | |
 | `runs.no_commit:<worktree>` | WARN / CRIT | no commit for 45 / 90 min | `[runs] no_commit_*` |
 | `runs.stalled:<worktree>` | WARN | dirty tree, no file changed in 30 min | `[runs] stalled_min` |
 | `host.disk:<volume>` | WARN / CRIT | free space under **both** lines of a level: WARN under 25 GB and under 10%, CRIT under 15 GB and under 5%, so big and small disks both behave. A line set to 0 is not used | `[host] disk_*` |
@@ -53,6 +54,19 @@ Reads fail soft: an error becomes `probe.failed:<name>` (INFO, WARN after 3 in a
 | `host.sleep` | INFO | nothing holds off idle sleep on battery during an active run | |
 | `ext.<probe>.<key>` | as printed | a command probe printed it | `[probe.<name>]` |
 | `probe.failed:<name>` | INFO / WARN | a read failed (WARN after 3 in a row) | |
+
+### When a lane counts as finished
+
+With no PID to ask, a lane's file is the only evidence. `runs.lane_quiet` skips a lane whose file is a complete final result:
+
+- one whole JSON object with a non-empty `result`, `output` or `response` (or `"type": "result"`);
+- JSON lines (any `.jsonl` file, or a file that only parses line by line) whose last line has a non-empty `result` or `"type": "result"`. A last line that only carries `output` or `response` is a stream still in flight.
+
+A document that says it is still going is never final, whatever else it holds: `done`, `finished`, `complete` or `completed` is `false`, or `status` or `state` is one of `running`, `in_progress`, `pending`, `queued`, `started`, `starting`, `streaming`, `working`, `processing`. So a progress file rewritten in place, or the first line of a stream, keeps the quiet check.
+
+A final result that says it failed is finished and never ok. It raises `runs.lane_failed`, and the status line says the lane ended with an error: a `subtype` that starts with `error`, `is_error` true, or a `status` or `state` of `error`, `errored`, `failed`, `failure`, `timeout`, `timed_out`, `cancelled`, `canceled` or `aborted`.
+
+Plain text, a JSON document without a result (a progress file), an empty result, and a lane whose own `.pid` sidecar process is alive keep the quiet check. A file over 1 MB is judged by its last complete line only, so a larger one-document result still needs a `.pid` sidecar or `--pid`. A lane that rewrites a whole JSON document with a result in it while it is still working, and does not say that it is still going, looks finished: give it a `.pid` sidecar.
 
 ## Usage goals
 
