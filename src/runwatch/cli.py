@@ -22,6 +22,8 @@ DOC = """runwatch: watches a long multi-agent run while it goes (usage pace, hos
   runwatch explain KEY|last          why one alert fired: rule, threshold, inputs, arithmetic
   runwatch run start NAME --budget claude:+20 --until 07:00
                                      a named budget: pace line, checkpoints, no-new-work and stop lines
+  runwatch run start NAME --until +6h
+                                     no agreed budget: a watch-only run (lanes, worktrees, PIDs, the brake)
   runwatch brake check NAME          exit 0 go, 30 hold, 31 stop (what every agent runs)
   runwatch daemon --ensure           the long-running watcher (one per user)
   runwatch tail --follow             alert lines, for a session monitor
@@ -99,7 +101,7 @@ def cmd_status(a):
     for r in ctx["runs"]:
         head = describe(r, ctx["now"])[0]
         bud = ", ".join(f"{p} +{b['target'] - b['start']:g} (target {b['target']:.0f}%)" for p, b in r["budgets"].items())
-        print(f"{head} · budget {bud}")
+        print(f"{head} · budget {bud}" if bud else f"{head} · watch only")
     seen_groups = set(GROUP_ORDER)
     for g in GROUP_ORDER:
         for grp, text in summaries:
@@ -177,7 +179,7 @@ def cmd_explain(a):
 
 
 def cmd_run(a):
-    from .runs import describe, end_lines, end_run, list_runs, load_run, start_run
+    from .runs import describe, end_lines, end_run, list_runs, load_run, start_run, watch_only_line
     cfg = _cfg(a)
     if a.run_cmd == "start":
         from .pace import render_budget
@@ -188,7 +190,9 @@ def cmd_run(a):
             plan_pools = _plan_pools(a.plan)
         from .config import load_pools
         reserves = {k: v["reserve"] for k, v in load_pools(cfg)[0].items()}
-        run = start_run(a.name, a.budget or [], a.until or "reset", readings, window=a.window,
+        # A budget ends at its pool's reset unless told otherwise; a watch-only run has no pool, so it must be told.
+        until = a.until or ("reset" if a.budget else None)
+        run = start_run(a.name, a.budget or [], until, readings, window=a.window,
                         no_new_work=a.no_new_work, stop=a.stop, plan=a.plan, plan_pools=plan_pools,
                         worktrees=a.worktree or [], lanes=a.lane or [], workflow=a.workflow or "",
                         pids=a.pid or [], reserves=reserves)
@@ -199,6 +203,9 @@ def cmd_run(a):
         for pool, b in run["budgets"].items():
             for ln in render_budget(pool, b, b.get("reserve")):
                 print(ln)
+        if not run["budgets"]:
+            # The file's own start: a second clock read could round +2h down to 1 h 59 m.
+            print(watch_only_line(run, now=run["started_ts"]))
         print(f"brake: every agent runs `runwatch brake check {run['name']}` at start and at each check-in")
         return 0
     if a.run_cmd == "list":
@@ -209,7 +216,8 @@ def cmd_run(a):
             print("no open runs")
         else:
             for r in runs:
-                print(describe(r)[0])
+                head = describe(r)[0]
+                print(head if r["budgets"] else f"{head} · watch only")
         return 0
     if a.run_cmd == "show":
         r = load_run(a.name)
@@ -801,15 +809,18 @@ def build_parser():
     t.add_argument("--for", dest="for_", default=None, metavar="DURATION",
                    help="follow and exit cleanly after this long (implies --follow)")
 
-    r = sub.add_parser("run", parents=[common], help="named budgets: start, list, show, end")
+    r = sub.add_parser("run", parents=[common], help="runs, with a named budget or watch only: start, list, show, end")
     rs = r.add_subparsers(dest="run_cmd", required=True)
     st = rs.add_parser("start", parents=[common, with_fresh])
     st.add_argument("name")
-    st.add_argument("--budget", action="append", help="POOL:+POINTS or POOL:TARGET%% (repeatable)")
-    st.add_argument("--until", default=None, help="HH:MM, +DURATION (e.g. +6h), ISO time, or reset (default reset)")
-    st.add_argument("--window", default="weekly", choices=("weekly", "5h"))
-    st.add_argument("--no-new-work", default="90%", help="share of the budget (90%%) or plan percent (85%%abs)")
-    st.add_argument("--stop", default="100%", help="share of the budget (100%%) or plan percent (95%%abs)")
+    st.add_argument("--budget", action="append",
+                    help="POOL:+POINTS or POOL:TARGET%% (repeatable); leave out for a watch-only run when no budget was agreed")
+    st.add_argument("--until", default=None,
+                    help="HH:MM, +DURATION (e.g. +6h), ISO time, or reset (default reset; with no --budget give a time)")
+    # No defaults here: start_run refuses these when typed without a --budget, and fills in weekly, 90%, 100% otherwise.
+    st.add_argument("--window", default=None, choices=("weekly", "5h"))
+    st.add_argument("--no-new-work", default=None, help="share of the budget (90%%) or plan percent (85%%abs)")
+    st.add_argument("--stop", default=None, help="share of the budget (100%%) or plan percent (95%%abs)")
     st.add_argument("--plan", help="run-planner plan JSON (runplan plan ... --json --out plan.json)")
     st.add_argument("--worktree", action="append", help="a worktree to watch for commits (repeatable)")
     st.add_argument("--lane", action="append", help="a glob of lane output files (repeatable; optional <stem>.pid sidecars tracked)")

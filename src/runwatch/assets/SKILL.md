@@ -27,15 +27,23 @@ Runs under 30 minutes, or a single inline task, do not need a watcher. Say so an
 ## 2. Start of a run
 
 1. If the user plans with run-planner, make the plan first: `runplan plan ... --json --out plan.json`.
-2. Open the named budget:
+2. Open the run. When the user has agreed a budget, open it with that named budget:
 
    ```
    runwatch run start NAME --budget claude:+20 --until 07:00 [--plan plan.json] [--workflow ID] [--worktree PATH] [--lane 'GLOB'] [--pid N]
    ```
 
-   `--until` accepts `HH:MM`, a relative duration like `+6h`, an ISO time, or `reset`. Pass `--workflow` when the run is a workflow, so quiet agents and an ignored brake can be seen. Pass `--lane 'GLOB'` to watch lane output files (optional `<stem>.pid` sidecars next to each lane file, or `--pid N`, track dead processes).
+   When no budget was agreed, leave `--budget` out and give an end time. The run is then watch only:
+   lanes, worktrees, PIDs, quiet agents and the brake are watched, and there is no pace line. Never
+   invent a budget to get a run open: a made-up line produces alerts nobody decided on.
 
-   Paste the printed budget, checkpoints and lines into the run's state notes.
+   ```
+   runwatch run start NAME --until +6h [--workflow ID] [--worktree PATH] [--lane 'GLOB'] [--pid N]
+   ```
+
+   `--until` accepts `HH:MM`, a relative duration like `+6h`, an ISO time, or `reset` (`reset` needs a `--budget` pool). Pass `--workflow` when the run is a workflow, so quiet agents and an ignored brake can be seen. Pass `--lane 'GLOB'` to watch lane output files (optional `<stem>.pid` sidecars next to each lane file, or `--pid N`, track dead processes).
+
+   Paste what it prints (the budget, checkpoints and lines, or the watch-only line) into the run's state notes.
 3. Make sure the watcher runs: `runwatch daemon --ensure`. It returns at once and does nothing if a
    watcher is already running, service or not. Use `runwatch daemon --stop` to stop a detached watcher.
 4. Put the brake line (section 5) in every agent prompt of the run.
@@ -47,7 +55,8 @@ Runs under 30 minutes, or a single inline task, do not need a watcher. Say so an
 - At each hourly checkpoint: `runwatch status`. Exit 10 means a WARN is active and 20 a CRIT;
   neither is a command failure.
 - Spending slower than the line: a budget is a target, so suggest adding lanes. Spending faster than
-  the line: suggest trimming the biggest idle agents at their next check-in.
+  the line: suggest trimming the biggest idle agents at their next check-in. A watch-only run has no
+  line: report what `status` shows and leave pace out.
 - If this session can keep a monitor, `runwatch tail --follow --min warn`. It does not have to:
   the daemon keeps watching and pushing either way.
 
@@ -77,11 +86,12 @@ Worker agents only run `runwatch brake check RUN`; they do not need this skill.
 
 ## 6. End of the run
 
-`runwatch run end NAME`, then open the report with target against actual. If a detached watcher is no longer needed, stop it with `runwatch daemon --stop`.
+`runwatch run end NAME`, then open the report with target against actual (a watch-only run has no target and says so). If a detached watcher is no longer needed, stop it with `runwatch daemon --stop`.
 
 ## 7. Never
 
 - pull or lift the brake on your own judgment;
+- invent a budget the user did not agree (open the run without `--budget` instead);
 - kill or pause processes;
 - delete or move files to free disk (name the user's check instead, such as `tmutil listlocalsnapshots /` on macOS);
 - change the user's thresholds in `watch.ini` without asking;

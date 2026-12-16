@@ -242,10 +242,14 @@ class UsageJudges(unittest.TestCase):
         st = self.st(0.0, credits=4000.0)
         self.assertEqual(U.judge({"codex": st}, ctx_for())[0]["severity"], "warn")
 
-    def test_stale_only_during_open_run(self):
-        run = {"name": "n", "budgets": {}, "until_ts": NOW + 3600}
+    def test_stale_only_during_a_run_with_a_budget(self):
+        run = {"name": "n", "budgets": {"claude": {"start": 8.0, "target": 28.0, "window": "weekly"}}, "until_ts": NOW + 3600}
+        watch_only = {"name": "w", "budgets": {}, "until_ts": NOW + 3600}
         old = self.st(50, last_ok=NOW - 121 * 60)
         self.assertEqual(self.keys({"claude": old}, runs_=[run]), ["usage.stale:claude"])
+        self.assertEqual(self.keys({"claude": old}, runs_=[watch_only, run]), ["usage.stale:claude"])
+        # A watch-only run has no budget that needs readings: open alone, it never makes an old reading an alarm.
+        self.assertEqual(self.keys({"claude": old}, runs_=[watch_only]), [])
         self.assertEqual(self.keys({"claude": old}), [])
         self.assertEqual(self.keys({"claude": self.st(50, last_ok=NOW - 119 * 60)}, runs_=[run]), [])
 
