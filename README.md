@@ -175,10 +175,10 @@ runplan goal claude spend --to 100 --by 03:00 --owner-said "use it all before th
 The watcher reads that goal (run-planner's `goals.ini`, read only) and, for that pool until the deadline:
 
 - drops `usage.rate` and `usage.runout` (a fast burn is the plan), and keeps `min(reserve, 100 - to)` percent instead of the reserve;
-- warns with `goal.behind` when run-planner's verdict is behind and more than `[usage] goal_short` (10) points would be left unused at the deadline, with the rate the goal needs; not in the first `[usage] goal_grace` (30) minutes after you declare it;
+- warns with `goal.behind` when run-planner's verdict is behind and more than `[usage] goal_short` (10) points would be left unused at the deadline, with the rate the goal needs; not in the first `[usage] goal_grace` (30) minutes after you declare it, and not while the burn behind the verdict still reaches back to before you declared it (run-planner looks back at least an hour, and time before the lanes started would read as falling behind);
 - notes `goal.early` when the target will be reached more than `[usage] goal_early` (30) minutes ahead, and `goal.reached` once it is.
 
-The verdict is run-planner's (`runplan usage --json`), measured from real plan readings, so spending on other machines counts; the watcher's thresholds only decide when to tell you. Without `runplan` on PATH, the pool read from local Claude Code logs is judged from this machine's burn (`goal.behind` is then INFO), and other pools get `goal.reached` only. `runwatch status` shows the goal next to the pool (`goal 100% used by 03:00`), and `--json` carries it under the pool's reading. A past deadline, a bad value or no file means no goal. The watcher never declares a goal itself.
+The verdict is run-planner's (`runplan usage --json`), measured from real plan readings, so spending on other machines counts; the watcher's thresholds only decide when to tell you. When there is no matching run-planner verdict (no `runplan` on PATH, or it judged a different goal) or its verdict is unknown (no burn measured yet), the pool read from local Claude Code logs is judged from this machine's burn (`goal.behind` is then INFO, and waits until an hour after you declare the goal, since that burn is the last hour), and other pools get `goal.reached` only. `runwatch status` shows the goal next to the pool (`goal 100% used by 03:00`), and `--json` carries it under the pool's reading. A past deadline, a bad value or no file means no goal. The watcher never declares a goal itself.
 
 ## The brake
 

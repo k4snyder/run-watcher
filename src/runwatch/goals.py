@@ -12,8 +12,8 @@ goal is active only when mode is spend, 0 < to <= 100 and by is a future ISO tim
 unreadable file, a bad value, a past deadline) means no goal: the pool keeps the default save behaviour.
 
 The verdict (behind, early, reached) is run-planner's when `runplan usage --json` carries one for the same goal;
-its burn comes from real plan readings, so it counts other machines and cloud sessions. Without it the log
-ledger judges the log pool from this machine's logs only.
+its burn comes from real plan readings, so it counts other machines and cloud sessions. Without it, or when it is
+unknown (no burn measured yet), the log ledger judges the log pool from this machine's logs only.
 """
 import configparser
 import math
@@ -24,6 +24,8 @@ from .util import fmt_duration, iso_utc, local_day_hm, parse_iso
 
 VERDICT_KEYS = ("status", "to_spend", "needed_hr", "rate_hr", "rate_span_s", "unused", "early_s", "by_text")
 GOAL_NOTE = "The goal is the owner's (runplan goal); the watcher never sets one."
+PLANNER_SPAN_S = 3600  # run-planner looks back at least an hour for a goal's burn (assumed when it gives no span)
+LOG_SPAN_S = 3600      # the log ledger's burn is the last hour of this machine's logs
 
 
 def goals_path():
@@ -84,6 +86,12 @@ def with_verdict(goal, planner_goal):
     return g
 
 
+def judged_by_planner(goal):
+    """True when run-planner's verdict for this goal is known; it is then the one judge. An unknown verdict (no burn
+    measured yet) counts as none: if it stood the fallbacks down, neither judge would speak until it had a burn."""
+    return isinstance(goal, dict) and goal.get("verdict") == "runplan" and goal.get("status") != "unknown"
+
+
 def _num(v):
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
         return None
@@ -97,10 +105,16 @@ def active(goal, now):
     return None
 
 
-def in_grace(goal, now, grace_min):
-    """True while the goal is younger than grace_min minutes (the owner declares the sprint, then starts lanes)."""
+def behind_held(goal, now, grace_min, measured_from):
+    """True while goal.behind waits, for either of two reasons, both counted from the goal's set time:
+    - the grace period: the goal is younger than grace_min minutes (the owner declares the sprint, then starts lanes);
+    - the burn behind the verdict was measured from before the goal was set (measured_from < set), so idle time from
+      before the sprint pulls it down.
+    An unreadable or future set holds nothing (no grace, no wait), so a bad value cannot hold it forever."""
     set_ts = parse_iso(goal.get("set"))
-    return set_ts is not None and 0 <= now - set_ts < grace_min * 60
+    if set_ts is None or set_ts > now:
+        return False
+    return now - set_ts < grace_min * 60 or measured_from < set_ts
 
 
 def keep(reserve, goal):
@@ -161,7 +175,9 @@ def judge_verdict(pool, st, goal, cfg, now):
              "notes": ["The verdict and its burn are run-planner's, from real plan readings (all machines and sessions).",
                        GOAL_NOTE]}
     unused, needed, early_s = _num(goal.get("unused")), _num(goal.get("needed_hr")), _num(goal.get("early_s"))
-    if status == "behind" and unused is not None and needed is not None and unused > short and not in_grace(goal, now, grace):
+    measured_from = now - (span if span is not None else PLANNER_SPAN_S)  # where run-planner's burn starts
+    if (status == "behind" and unused is not None and needed is not None and unused > short
+            and not behind_held(goal, now, grace, measured_from)):
         return [behind_finding(pool, "warn", rate, unused, needed, goal, now,
                                {**facts, "thresholds": {"goal_short": [short, cfg.source("usage", "goal_short")],
                                                         "goal_grace": [grace, cfg.source("usage", "goal_grace")]}})]

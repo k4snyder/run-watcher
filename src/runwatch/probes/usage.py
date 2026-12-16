@@ -17,7 +17,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .. import cache_dir, runplan_home
 from ..alerts import finding
-from ..goals import active as goal_active, goal_for, judge_verdict, keep as goal_keep, load_goals, reached_finding, with_verdict
+from ..goals import (active as goal_active, goal_for, judge_verdict, judged_by_planner, keep as goal_keep, load_goals,
+                     reached_finding, with_verdict)
 from ..util import atomic_write, fmt_duration, local_day_hm, parse_reset, read_json
 
 MIN_PROBE_GAP_S = 300
@@ -425,9 +426,9 @@ def judge(states, ctx):
         reserve_src = ctx.get("pools_src", "default")
         if goal:
             reserve, reserve_src = goal_keep(reserve, goal), "spend goal: min(reserve, 100 - to)"
-            if goal.get("verdict") == "runplan":
+            if judged_by_planner(goal):
                 out.extend(judge_verdict(name, st, goal, cfg, now))
-            else:
+            else:  # no verdict, or an unknown one: the pool's own reading (and, for the log pool, the log ledger)
                 out.extend(_goal_reached(name, st, goal, now))
         if "failed" in (st.get("warn") or ""):
             out.append(finding(f"probe.failed:usage.{name}", "info", f"Could not read {name} usage ({st['warn']}).",

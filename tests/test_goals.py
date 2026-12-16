@@ -12,7 +12,7 @@ from helpers import NOW, TMP, FakeRun, fresh_state
 
 import test_usage as TU
 from runwatch import cli, goals
-from runwatch.alerts import Deduper
+from runwatch.alerts import Deduper, finding
 from runwatch.config import Config
 from runwatch.probes import ledger as L
 from runwatch.probes import usage as U
@@ -26,9 +26,9 @@ def write_goals(text):
     GOALS.write_text(text, encoding="utf-8")
 
 
-def section(pool="claude", mode="spend", to="100", by_h=10.0):
+def section(pool="claude", mode="spend", to="100", by_h=10.0, set_h=-1.0):
     by = iso_utc(NOW + by_h * 3600) if isinstance(by_h, (int, float)) else by_h
-    return (f"[{pool}]\nmode = {mode}\nto = {to}\nby = {by}\nset = {iso_utc(NOW - 3600)}\n"
+    return (f"[{pool}]\nmode = {mode}\nto = {to}\nby = {by}\nset = {iso_utc(NOW + set_h * 3600)}\n"
             f"owner_said = use it before the reset\n")
 
 
@@ -193,17 +193,54 @@ class LedgerUnderGoal(unittest.TestCase):
         f3, _ = self.judged(4.0, 46.0, goal(to=100, by_h=10), cfg_text="[usage]\ngoal_short = 5\n")
         self.assertIn("goal.behind:claude", f3)
 
-    def test_fallback_grace(self):
-        f, _ = self.judged(2.0, 28.0, goal(to=100, by_h=10, set_h=-0.25))  # declared 15 min ago
+    def test_fallback_waits_an_hour_after_set(self):
+        f, _ = self.judged(2.0, 28.0, goal(to=100, by_h=10, set_h=-0.25))  # declared 15 min ago: the grace
         self.assertEqual(f, {})
-        f, _ = self.judged(2.0, 28.0, goal(to=100, by_h=10, set_h=-0.6))
-        self.assertIn("goal.behind:claude", f)
+        f, _ = self.judged(2.0, 28.0, goal(to=100, by_h=10, set_h=-0.6))  # past the grace, but the last hour of
+        self.assertEqual(f, {})                                            # logs reaches back before the goal
+        f, _ = self.judged(2.0, 28.0, goal(to=100, by_h=10, set_h=-1))  # an hour old: the rate is all the sprint's
+        self.assertEqual((list(f), f["goal.behind:claude"]["severity"]), (["goal.behind:claude"], "info"))
+        f, _ = self.judged(2.0, 28.0, goal(to=100, by_h=10, set_h=-1.2), cfg_text="[usage]\ngoal_grace = 90\n")
+        self.assertEqual(f, {})  # a grace longer than the hour still holds it
+        for bad_set in ("sometime", iso_utc(NOW + 600)):  # an unreadable or future set holds nothing, as before
+            g = goal(to=100, by_h=10)
+            g["set"] = bad_set
+            self.assertIn("goal.behind:claude", self.judged(2.0, 28.0, g)[0])
+
+    def test_fallback_holds_the_reviewed_case(self):
+        # Lanes start 5 min after the goal at 6 points an hour. 31 min in, the last hour of logs (one earlier message
+        # makes it a full hour) holds 26 min of that burn: ~2.6 an hour, ~34 of 60 points unused. Not raised.
+        shutil.rmtree(self.root, ignore_errors=True)
+        TU.write_log(self.root / "proj" / "s0.jsonl", NOW - 65 * 60, 1, 0.1)
+        TU.write_log(self.root / "proj" / "s1.jsonl", NOW - 26 * 60, 26, 6.0)
+        led = L.Ledger()
+        L.scan(led, [self.root], since_s=None)
+        led.add_reading(L.to_dt(NOW - 65 * 60), 37.4, L.to_dt(NOW + 100 * 3600), "claude /usage")
+        a = L.assess(led, L.to_dt(NOW))
+        a["pool"] = "claude"
+        self.assertAlmostEqual(a["rate_pts_h"], 2.6, places=1)
+        a["goal"] = goal(to=100, by_h=10, set_h=-31 / 60)
+        self.assertEqual(L.judge(a, TU.ctx_for()), [])
+        a["goal"] = goal(to=100, by_h=10)  # the same burn with no set time: it would have been raised
+        f = L.judge(a, TU.ctx_for())
+        self.assertEqual([x["key"] for x in f], ["goal.behind:claude"])
+        self.assertIn("34 points", f[0]["sentence"])
 
     def test_planner_verdict_is_the_one_judge(self):
         g = goal(to=100, by_h=10, status="behind", rate_hr=1.0, rate_span_s=7200, unused=50.0, needed_hr=6.0, to_spend=60.0)
         reading = {"usage": {"claude": {"left": 40.0, "windows": [], "at": NOW, "goal": g}}}
         f, _ = self.judged(9.0, 41.0, g, readings=reading)
         self.assertEqual(f, {})  # no ledger goal findings, and still no usage.rate / usage.runout
+
+    def test_unknown_verdict_lets_the_fallback_judge(self):
+        g = goal(to=100, by_h=10, status="unknown", needed_hr=6.0, to_spend=60.0)  # run-planner has no burn yet
+        reading = {"usage": {"claude": {"left": 40.0, "windows": [], "at": NOW, "goal": g}}}
+        self.assertEqual(U.judge(reading["usage"], TU.ctx_for()), [])  # the verdict path has nothing to say ...
+        f, _ = self.judged(2.0, 28.0, g, readings=reading)  # ... so the log ledger judges, as without run-planner
+        self.assertEqual([(k, x["severity"]) for k, x in f.items()], [("goal.behind:claude", "info")])
+        self.assertTrue(any("or an unknown one" in n for n in f["goal.behind:claude"]["facts"]["notes"]))
+        f, _ = self.judged(9.0, 41.0, g, readings=reading)
+        self.assertEqual(list(f), ["goal.early:claude"])
 
     def test_on_pace_is_quiet(self):
         f, _ = self.judged(5.0, 45.0, goal(to=100, by_h=10))  # ~50 now + 5 x 10 h = 100 at the deadline
@@ -261,7 +298,8 @@ class PlannerVerdict(unittest.TestCase):
         self.assertEqual(self.judge(60, small), {})  # under goal_short: the planner says behind, the watcher stays quiet
 
     def test_grace_period(self):
-        mk = lambda set_h: goal(to=100, by_h=10, set_h=set_h, status="behind", rate_hr=0.0, rate_span_s=3600,  # noqa: E731
+        # a 10-minute span: measured after the goal was set, so only the grace can hold these
+        mk = lambda set_h: goal(to=100, by_h=10, set_h=set_h, status="behind", rate_hr=0.0, rate_span_s=600,  # noqa: E731
                                 unused=60.0, needed_hr=6.0, to_spend=60.0)
         self.assertEqual(self.judge(60, mk(-0.2)), {})
         self.assertIn("goal.behind:codex", self.judge(60, mk(-0.6)))
@@ -269,6 +307,34 @@ class PlannerVerdict(unittest.TestCase):
         g = mk(None)
         g["set"] = "sometime"
         self.assertIn("goal.behind:codex", self.judge(60, g))  # an unreadable set: no grace
+
+    def test_behind_waits_for_a_burn_measured_after_set(self):
+        # Lanes start 5 min after the goal at 6 points an hour. 31 min in, run-planner's burn spans the last hour,
+        # half of it idle time from before the goal: ~2.6 an hour, ~34 of 60 points unused. Past the grace, held.
+        mk = lambda set_min, span_min: goal(  # noqa: E731
+            to=100, by_h=10, set_h=None if set_min is None else set_min / 60, status="behind", rate_hr=2.6,
+            rate_span_s=None if span_min is None else span_min * 60, unused=34.0, needed_hr=6.0, to_spend=60.0)
+        self.assertEqual(self.judge(60, mk(-31, 60)), {})  # the span starts 29 min before set
+        self.assertEqual(self.judge(60, mk(-59, 60)), {})  # ... 1 min before set
+        x = self.judge(60, mk(-60, 60))["goal.behind:codex"]  # starts at set: every minute of it is the sprint's
+        self.assertEqual(x["severity"], "warn")
+        self.assertIn("goal.behind:codex", self.judge(60, mk(-31, 25)))  # a span inside the goal, past the grace
+        self.assertEqual(self.judge(60, mk(-31, None)), {})  # no span given: an hour assumed (its least look-back)
+        self.assertIn("goal.behind:codex", self.judge(60, mk(-61, None)))
+        for bad_set in ("sometime", iso_utc(NOW + 600)):  # an unreadable or future set holds nothing, as before
+            g = mk(None, 60)
+            g["set"] = bad_set
+            self.assertIn("goal.behind:codex", self.judge(60, g))
+
+    def test_unknown_verdict_is_no_verdict(self):
+        unknown = dict(status="unknown", needed_hr=6.0, to_spend=60.0)  # run-planner has no burn yet
+        self.assertFalse(goals.judged_by_planner(goal(to=100, by_h=10, **unknown)))
+        self.assertTrue(goals.judged_by_planner(goal(to=100, by_h=10, status="on pace", rate_hr=6.0, rate_span_s=3600)))
+        self.assertEqual(self.judge(60, goal(to=100, by_h=10, **unknown)), {})
+        # with no verdict to go on, the pool's own reading still reports a reached target (as without run-planner)
+        f = self.judge(10, goal(to=90, by_h=10, **unknown))
+        self.assertEqual(list(f), ["goal.reached:codex"])
+        self.assertIn("plan reading", f["goal.reached:codex"]["facts"]["inputs"]["used"])
 
     def test_early_and_reached_and_on_pace(self):
         f = self.judge(60, goal(to=100, by_h=10, status="early", rate_hr=12.0, rate_span_s=3600, early_s=5 * 3600, needed_hr=6.0, to_spend=60.0))
@@ -296,6 +362,22 @@ class PlannerVerdict(unittest.TestCase):
         ev = d.process([], NOW + 60) + d.process([], NOW + 120)
         self.assertEqual([e["state"] for e in ev], ["CLEAR"])  # before the deadline it clears as usual
 
+    def test_a_finding_past_its_deadline_is_dropped(self):
+        stale = {**finding("goal.behind:codex", "warn", "Codex is behind its goal."), "retire_at": 4500.0}
+        d = Deduper()
+        self.assertEqual([e["state"] for e in d.process([stale], 1000.0)], ["NEW"])
+        self.assertEqual(d.process([stale], 4600.0), [])  # still carried after the deadline: no STILL reminder
+        self.assertEqual(d.process([stale], 4660.0), [])  # and the key retires without a CLEAR
+        self.assertNotIn("goal.behind:codex", d.active)
+        self.assertEqual(Deduper().process([stale], 4500.0), [])  # at or past its deadline it is never presented
+        later = dict(stale, retire_at=4700.0)
+        d = Deduper()
+        self.assertEqual([e["state"] for e in d.process([later], 1000.0) + d.process([later], 4600.0)],
+                         ["NEW", "STILL"])  # before the deadline reminders are as usual
+        plain = finding("host.disk", "warn", "Disk is low.")  # no retire_at: untouched
+        d = Deduper()
+        self.assertEqual([e["state"] for e in d.process([plain], 1000.0) + d.process([plain], 4600.0)], ["NEW", "STILL"])
+
 
 class ReadUsagePlannerShape(unittest.TestCase):
     """read_usage with runplan 0.3.0's JSON: a goal object with a verdict, goal null, windows with reset_ts."""
@@ -313,7 +395,8 @@ class ReadUsagePlannerShape(unittest.TestCase):
         return U.read_usage(ctx)
 
     def test_verdict_kept_when_goal_matches(self):
-        write_goals(section("codex", to="100", by_h=10) + section("claude", to="80", by_h=10))
+        # set 2 h ago: the planner's 90-minute span below starts after it, so goal.behind is not held
+        write_goals(section("codex", to="100", by_h=10, set_h=-2) + section("claude", to="80", by_h=10))
         pg = {"mode": "spend", "to": 100.0, "by": iso_utc(NOW + 36000), "by_ts": NOW + 36000, "by_text": "22:00", "set": "", "owner_said": "",
               "status": "behind", "to_spend": 60.0, "needed_hr": 6.0, "rate_hr": 2.0, "rate_span_s": 5400, "unused": 40.0, "early_s": None}
         other = dict(pg, to=90.0)  # the planner judged a different goal: its verdict is not used

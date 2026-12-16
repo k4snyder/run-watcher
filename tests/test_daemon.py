@@ -102,6 +102,17 @@ class Ticks(unittest.TestCase):
         log = (TMP / "state" / "alerts.log").read_text(encoding="utf-8").splitlines()
         self.assertEqual([ln.split()[2] for ln in log], ["NEW"])  # no CLEAR between the probe's runs
 
+    def test_a_carried_goal_finding_is_not_reminded_past_its_deadline(self):
+        clock = Clock()
+        behind = lambda c: [{**finding("goal.behind:codex", "warn", "Codex is behind its goal."),  # noqa: E731
+                             "retire_at": NOW + 3500}]
+        d, patch = daemon([probe("usage", behind, 7200)], clock)
+        with patch:
+            d.run(every=30, max_ticks=140)  # 70 min: the probe runs once, its finding is carried past the deadline
+        log = (TMP / "state" / "alerts.log").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([ln.split()[2] for ln in log], ["NEW"])  # no STILL at 60 min, and no CLEAR
+        self.assertNotIn("goal.behind:codex", d.dedup.active)
+
     def test_hundred_crit_ticks_never_touch_the_brake(self):
         clock = Clock()
         bd = Config(text="").brake_dir()

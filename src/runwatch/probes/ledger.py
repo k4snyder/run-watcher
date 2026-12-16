@@ -19,7 +19,8 @@ from pathlib import Path
 
 from ..alerts import finding
 from ..brake import applies as brakes_applying
-from ..goals import active as goal_active, behind_finding, early_finding, goal_for, in_grace, load_goals, reached_finding
+from ..goals import (LOG_SPAN_S, active as goal_active, behind_finding, behind_held, early_finding, goal_for,
+                     judged_by_planner, load_goals, reached_finding)
 from ..pace import expected_at, line_rate, lines
 from ..util import fmt_duration, local_day_hm
 
@@ -528,15 +529,15 @@ def judge(a, ctx):
 
 
 def _goal_judge(a, goal, ctx, base_facts):
-    """Fallback when run-planner gave no verdict: goal.behind (INFO) / goal.early / goal.reached for the log pool,
-    from the plan estimate and the last hour's burn in this machine's logs."""
+    """Fallback when run-planner gave no verdict, or an unknown one: goal.behind (INFO) / goal.early / goal.reached
+    for the log pool, from the plan estimate and the last hour's burn in this machine's logs."""
     cfg, now = ctx["cfg"], ctx["now"]
     pool, pct, rate = a.get("pool", "claude"), a["plan"].get("pct"), a["rate_pts_h"]
     to = goal["to"]
     from .usage import pool_used
     ust = ((ctx.get("readings") or {}).get("usage") or {}).get(pool) or {}
-    if (ust.get("goal") or {}).get("verdict") == "runplan":
-        return []  # run-planner's verdict is the one judge; the usage probe raises it
+    if judged_by_planner(ust.get("goal")):
+        return []  # run-planner's known verdict is the one judge; the usage probe raises it
     if pct is None:
         return []
     u = pool_used(ust, "weekly")
@@ -552,14 +553,14 @@ def _goal_judge(a, goal, ctx, base_facts):
     short = cfg.num("usage", "goal_short", 10)
     early_min = cfg.num("usage", "goal_early", 30)
     grace = cfg.num("usage", "goal_grace", 30)
-    notes = base_facts["notes"] + ["No run-planner verdict: the rate is from this machine's logs only, so spending "
-                                   "elsewhere is not counted. That is why goal.behind is INFO here."]
+    notes = base_facts["notes"] + ["No run-planner verdict, or an unknown one: the rate is from this machine's logs "
+                                   "only, so spending elsewhere is not counted. That is why goal.behind is INFO here."]
     if a.get("hours_to_reset") and a["hours_to_reset"] < hours_left:
         notes = notes + ["The plan resets before the goal's deadline; the projection ignores the reset."]
     facts = {**base_facts, "notes": notes, "inputs": {**base_facts["inputs"], "goal": f"spend to {to:g}% by {goal['by']}"}}
     if unused > short:
-        if in_grace(goal, now, grace):
-            return []
+        if behind_held(goal, now, grace, now - LOG_SPAN_S):
+            return []  # the grace, or the last hour of logs still reaches back before the goal was set
         return [behind_finding(pool, "info", rate, unused, need, goal, now,
                                {**facts, "rule": "at this machine's burn the plan ends the goal's deadline more than goal_short points under its target",
                                 "math": f"{to:g} - ({pct:.1f} + {rate:.2f} x {hours_left:.1f} h) = {unused:.1f} points unused; "

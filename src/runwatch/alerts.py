@@ -57,8 +57,17 @@ def exit_code(findings):
 
 # ---------------------------------------------------------------- dedup
 
+def _retired(f, now):
+    """True once a finding's (or an active key's) retire_at, a goal's deadline, has passed."""
+    r = f.get("retire_at")
+    return isinstance(r, (int, float)) and not isinstance(r, bool) and r <= now
+
+
 class Deduper:
-    """Per-key state machine: NEW, UP, STILL reminders, CLEAR after 2 absent ticks, flap guard. State is JSON-able."""
+    """Per-key state machine: NEW, UP, STILL reminders, CLEAR after 2 absent ticks, flap guard. State is JSON-able.
+
+    A finding past its retire_at (one carried from an earlier probe run past a goal's deadline) is dropped before
+    anything else: it is never presented or reminded, and its key retires without a CLEAR."""
 
     def __init__(self, state=None, remind_warn_s=3600, remind_crit_s=900):
         st = state if isinstance(state, dict) else {}
@@ -74,6 +83,8 @@ class Deduper:
         events = []
         seen = {}
         for f in findings:
+            if _retired(f, now):  # the daemon carries findings between probe runs: after its deadline a goal's
+                continue          # finding must not come back as a STILL reminder (or a NEW, or a CLEAR)
             prev = seen.get(f["key"])
             if prev is None or SEV[f["severity"]] > SEV[prev["severity"]]:
                 seen[f["key"]] = f
@@ -105,8 +116,7 @@ class Deduper:
             if a["absent"] >= CLEAR_AFTER_TICKS:
                 del self.active[key]
                 self.cleared[key] = {"at": now, "first": a["first"], "peak": a["peak"], "count": a.get("count", 1)}
-                retire_at = a.get("retire_at")
-                if a["peak"] >= 1 and not (isinstance(retire_at, (int, float)) and now >= retire_at):
+                if a["peak"] >= 1 and not _retired(a, now):
                     sentence = f"Back under the line: {a.get('sentence') or key}"
                     events.append({"state": "CLEAR", "peak": a["peak"],
                                    "finding": {"key": key, "severity": SEV_NAME[a["sev"]].lower(),

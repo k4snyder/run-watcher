@@ -25,7 +25,7 @@ Reads fail soft: an error becomes `probe.failed:<name>` (INFO, WARN after 3 in a
 | `usage.runout:<pool>` | CRIT | at this rate the plan hits 100% more than 60 min before its reset | `[usage] runout_margin` |
 | `usage.pace:<pool>` | WARN | burn over 1.5x the run's pace line for 20 min and the projection crosses the stop line before the run ends | `[usage] pace_factor` |
 | `usage.behind:<pool>` | INFO | more than 25% of the budget behind the hourly checkpoint (room to add lanes) | |
-| `goal.behind:<pool>` | WARN (INFO from local logs) | spend goal: run-planner's verdict is behind and more than 10 points of the target would be unused at the deadline, once the goal is 30 min old | `[usage] goal_short` (10), `goal_grace` (30 min) |
+| `goal.behind:<pool>` | WARN (INFO from local logs) | spend goal: run-planner's verdict is behind and more than 10 points of the target would be unused at the deadline, once the goal is 30 min old and the burn was measured after it was set | `[usage] goal_short` (10), `goal_grace` (30 min) |
 | `goal.early:<pool>` | INFO | spend goal: run-planner's verdict is early by more than 30 min | `[usage] goal_early` (30 min) |
 | `goal.reached:<pool>` | INFO | spend goal: the pool is already at or past its target | |
 | `budget.no_new_work:<run>` | WARN | plan (or the 5h window, for a 5h budget) at the run's no-new-work line | run file |
@@ -67,11 +67,16 @@ active goal nothing changes. With one:
   it counts other machines and cloud sessions. `goal_short` and `goal_early` are notification floors on top of
   that verdict: `goal.behind` only past `goal_short` unused points, `goal.early` only past `goal_early` minutes.
   `goal_grace` holds `goal.behind` back until the goal is that old (from its `set` time), since the owner
-  declares the sprint before the lanes start.
-- Without a planner verdict (no `runplan` on PATH) the `logs` probe judges the log pool (probe `claude`) from
-  this machine's last-hour burn. That rate misses other machines, so its `goal.behind` is INFO. Other pools then
-  get `goal.reached` only.
-- When the deadline passes, `goal.*` keys retire without a "back under the line" notice.
+  declares the sprint before the lanes start. `goal.behind` also waits until run-planner's burn was measured
+  entirely after `set` (its span, `rate_span_s`, starts at or after `set`): run-planner looks back at least an
+  hour, so a burn that reaches back before `set` counts time before the lanes started and reads low. An
+  unreadable or future `set` holds nothing.
+- Without a matching planner verdict (no `runplan` on PATH, or a verdict for a different goal), or when its
+  verdict is unknown (no burn measured yet), the `logs` probe judges the log pool (probe `claude`) from this
+  machine's last-hour burn. That rate misses other machines, so its `goal.behind` is INFO, and it waits until
+  an hour after `set`, when that hour is all the sprint's. Other pools then get `goal.reached` only.
+- When the deadline passes, `goal.*` keys retire without a "back under the line" notice, and a finding still
+  carried from an earlier probe run is dropped, not repeated as a reminder.
 - Everything else (stale readings, credits, the 5-hour window, spend, runs, named-run budgets) is unchanged.
 
 ## Command probes
