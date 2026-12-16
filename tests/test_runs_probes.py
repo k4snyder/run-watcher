@@ -53,31 +53,71 @@ class ResultState(unittest.TestCase):
     def test_done_only_for_a_complete_final_result(self):
         cases = {
             # one whole JSON object with a result: finished
-            "a.json": ('{"result": "done"}', ("ok", True)),
-            "b.json": ('{"output": "text"}', ("ok", True)),
-            "c.json": ('{"status": "ok", "response": "all checks passed", "num_turns": 3}', ("ok", True)),
-            "d.json": ('{\n  "response": "pretty printed"\n}\n', ("ok", True)),
-            "e.out": ('{"type": "result", "subtype": "error_max_turns"}', ("ok", True)),
+            "a.json": ('{"result": "done"}', ("ok", True, None)),
+            "b.json": ('{"output": "text"}', ("ok", True, None)),
+            "c.json": ('{"status": "ok", "response": "all checks passed", "num_turns": 3}', ("ok", True, None)),
+            "d.json": ('{\n  "response": "pretty printed"\n}\n', ("ok", True, None)),
+            "e.out": ('{"type": "result", "subtype": "error_max_turns"}', ("ok", True, "error_max_turns")),
             # complete documents that are not a result keep today's checks
-            "f.json": ('{"step": 1}', ("ok", False)),
-            "g.json": ('{"result": ""}', ("empty result", False)),
-            "h.json": ('[{"result": "done"}]', ("ok", False)),
-            "i.log": ("plain text output", ("ok", False)),
-            "j.json": ("", ("zero bytes", False)),
+            "f.json": ('{"step": 1}', ("ok", False, None)),
+            "g.json": ('{"result": ""}', ("empty result", False, None)),
+            "h.json": ('[{"result": "done"}]', ("ok", False, None)),
+            "i.log": ("plain text output", ("ok", False, None)),
+            "j.json": ("", ("zero bytes", False, None)),
             # JSON lines: only a last line that is the result is final
-            "k.jsonl": ('{"type": "start"}\n{"type": "result", "result": "done"}\n', ("ok", True)),
-            "l.jsonl": ('{"type": "start"}\n{"result": "done"}', ("ok", True)),
-            "m.jsonl": ('{"type": "start"}\n{"output": "partial"}\n', ("ok", False)),
-            "n.jsonl": ('{"response": "one line so far"}', ("ok", False)),
-            "o.json": ('{"type": "start"}\n{"response": "partial"}', ("ok", False)),
-            "p.jsonl": ('{"type": "start"}\n{"type": "result", "result": ""}', ("empty result", False)),
-            "q.jsonl": ('{"type": "start"}\n{"result": "do', ("invalid JSON", False)),
+            "k.jsonl": ('{"type": "start"}\n{"type": "result", "result": "done"}\n', ("ok", True, None)),
+            "l.jsonl": ('{"type": "start"}\n{"result": "done"}', ("ok", True, None)),
+            "m.jsonl": ('{"type": "start"}\n{"output": "partial"}\n', ("ok", False, None)),
+            "n.jsonl": ('{"response": "one line so far"}', ("ok", False, None)),
+            "o.json": ('{"type": "start"}\n{"response": "partial"}', ("ok", False, None)),
+            "p.jsonl": ('{"type": "start"}\n{"type": "result", "result": ""}', ("empty result", False, None)),
+            "q.jsonl": ('{"type": "start"}\n{"result": "do', ("invalid JSON", False, None)),
         }
+        self.check(cases)
+        self.assertEqual(R.result_detail(LANES / "never-written.json"), ("missing", False, None))
+        self.assertEqual(R.result_info(LANES / "never-written.json"), ("missing", False))
+
+    def check(self, cases):
         for name, (text, want) in cases.items():
             path = touch(LANES / name, text)
-            self.assertEqual(R.result_info(path), want, name)
+            self.assertEqual(R.result_detail(path), want, name)
+            self.assertEqual(R.result_info(path), want[:2], name)
             self.assertEqual(R.result_state(path), want[0], name)
-        self.assertEqual(R.result_info(LANES / "never-written.json"), ("missing", False))
+
+    def test_a_document_that_says_it_is_still_going_is_never_final(self):
+        going = ("ok", False, None)
+        self.check({
+            "progress.json": ('{"status":"running","step":3,"output":"partial notes so far"}', going),  # rewritten in place
+            "stream.log": ('{"model":"m","response":"Hel","done":false}', going),  # the first line of a stream
+            "state.json": ('{"state": "In-Progress", "result": "half"}', going),
+            "flag.json": ('{"completed": false, "output": "notes"}', going),
+            "typed.json": ('{"type": "result", "status": "pending"}', going),
+            "tail.jsonl": ('{"type": "start"}\n{"result": "so far", "status": "streaming"}\n', going),
+            # The same fields with a finished word or a true flag stay final.
+            "ended.json": ('{"status": "completed", "output": "text"}', ("ok", True, None)),
+            "true.log": ('{"model": "m", "response": "Hello", "done": true}', ("ok", True, None)),
+        })
+
+    def test_an_error_result_is_final_and_names_its_error(self):
+        self.check({
+            "a.out": ('{"type":"result","subtype":"error_during_execution","is_error":true}', ("ok", True, "error_during_execution")),
+            "b.json": ('{"type":"result","subtype":"error_max_turns","is_error":false,"result":"stopped"}', ("ok", True, "error_max_turns")),
+            "c.json": ('{"status": "failed", "output": "trace"}', ("ok", True, "failed")),
+            "d.json": ('{"state": "Timed-Out", "response": "partial"}', ("ok", True, "timed_out")),
+            "e.json": ('{"is_error": true, "result": "boom"}', ("ok", True, "is_error")),
+            "n.json": ('{"type":"result","subtype":"timeout","is_error":true}', ("ok", True, "timeout")),
+            "f.jsonl": ('{"type": "start"}\n{"type":"result","subtype":"error_max_turns"}\n', ("ok", True, "error_max_turns")),
+            # The subtype goes into an alert line: one short token, whatever the file holds.
+            "g.json": ('{"type":"result","subtype":"error: see\\nbelow <b>","result":"x"}', ("ok", True, "error_see_below_b_")),
+            "h.json": ('{"type":"result","subtype":"error_' + "x" * 80 + '"}', ("ok", True, "error_" + "x" * 34)),
+            # Not failures: a success, and an error mark on a document that is not a final result.
+            "i.json": ('{"type":"result","subtype":"success","is_error":false,"result":"done"}', ("ok", True, None)),
+            "j.json": ('{"is_error": true, "step": 2}', ("ok", False, None)),
+            "k.json": ('{"status": "failed"}', ("ok", False, None)),
+            "l.json": ('{"status": "running", "is_error": true, "output": "x"}', ("ok", False, None)),
+            # An error result with an empty result stays an empty result, as before.
+            "m.json": ('{"type":"result","subtype":"error_during_execution","is_error":true,"result":""}', ("empty result", False, None)),
+        })
 
 
 class Lanes(unittest.TestCase):
@@ -163,6 +203,53 @@ class Lanes(unittest.TestCase):
         self.assertEqual(found, [])
         self.assertTrue(r["lanes"][0]["done"])
 
+    def test_lane_alive_only_through_a_run_level_pid_can_be_done(self):
+        touch(LANES / "answer.json", self.FINAL, mtime=NOW - 25 * 60)
+        touch(LANES / "busy.out", "still going", mtime=NOW - 5)
+        r, found, ctx = self.judged(alive=lambda p: p == 7, pids=[7])
+        lane = {x["lane"]: x for x in r["lanes"]}["answer"]
+        self.assertEqual((lane["pid"], lane["alive"], lane["result"], lane["done"], lane["error"]), (None, True, None, True, None))
+        self.assertEqual(found, [])
+        self.assertEqual(R.summary_lanes(r, ctx), [("runs", "1 lane writing · lane answer finished (ok)")])
+        # The same lane without a final result is quiet: only the result makes the difference.
+        touch(LANES / "answer.json", '{"step": 1}', mtime=NOW - 25 * 60)
+        r, found, ctx = self.judged(alive=lambda p: p == 7, pids=[7])
+        self.assertEqual(found, [("runs.lane_quiet:answer", "crit")])
+        self.assertEqual(R.summary_lanes(r, ctx), [("runs", "1 lane writing · lane answer quiet 25 min")])
+
+    def test_document_that_says_it_is_still_going_keeps_the_quiet_check(self):
+        touch(LANES / "progress.json", '{"status":"running","step":3,"output":"partial notes so far"}', mtime=NOW - 15 * 60)
+        touch(LANES / "stream.log", '{"model":"m","response":"Hel","done":false}', mtime=NOW - 25 * 60)
+        r, found, ctx = self.judged()
+        self.assertEqual(found, [("runs.lane_quiet:progress", "warn"), ("runs.lane_quiet:stream", "crit")])
+        self.assertEqual([(x["done"], x["error"]) for x in r["lanes"]], [(False, None), (False, None)])
+        self.assertNotIn("finished", R.summary_lanes(r, ctx)[0][1])
+        r, found, _ = self.judged(alive=lambda p: p == 7, pids=[7])  # the same while a run-level PID lives
+        self.assertEqual(found, [("runs.lane_quiet:progress", "warn"), ("runs.lane_quiet:stream", "crit")])
+
+    def test_failed_result_is_reported_and_never_reads_as_ok(self):
+        failed = '{"type":"result","subtype":"error_during_execution","is_error":true}'
+        touch(LANES / "fresh.out", failed, mtime=NOW - 5)        # just written, no PID
+        touch(LANES / "old.json", failed, mtime=NOW - 25 * 60)   # long quiet, no PID: failed, not stuck
+        touch(LANES / "gone.json", '{"status": "failed", "output": "trace"}', mtime=NOW - 60)
+        touch(LANES / "gone.json.pid", "303")                    # its own process has exited
+        touch(LANES / "live.json", failed, mtime=NOW - 60)
+        touch(LANES / "live.json.pid", "101")                    # its own process lives: the file is not read
+        r, found, ctx = self.judged(alive=lambda p: p == 101)
+        self.assertEqual(found, [("runs.lane_failed:fresh", "warn"), ("runs.lane_failed:gone", "warn"),
+                                 ("runs.lane_failed:old", "warn")])
+        self.assertEqual({x["lane"]: x["error"] for x in r["lanes"]},
+                         {"fresh": "error_during_execution", "gone": "failed", "live": None, "old": "error_during_execution"})
+        self.assertEqual(R.summary_lanes(r, ctx), [("runs", "0 lanes writing · lane fresh ended with an error (error_during_execution)"
+                                                    " · lane gone ended with an error (failed)"
+                                                    " · lane old ended with an error (error_during_execution)")])
+        f = next(x for x in R.judge_lanes(r, ctx) if x["key"] == "runs.lane_failed:old")
+        self.assertEqual(f["sentence"], "Lane old ended with an error (error_during_execution).")
+        self.assertEqual(f["facts"]["inputs"]["error"], "error_during_execution")
+        r, found, _ = self.judged(alive=lambda p: p in (7, 101), pids=[7])  # the same while a run-level PID lives
+        self.assertEqual(found, [("runs.lane_failed:fresh", "warn"), ("runs.lane_failed:gone", "warn"),
+                                 ("runs.lane_failed:old", "warn")])
+
     def test_summary_names_a_finished_lane_and_does_not_count_it_as_writing(self):
         touch(LANES / "fresh.json", self.FINAL, mtime=NOW - 5)
         touch(LANES / "busy.out", "still going", mtime=NOW - 5)
@@ -175,16 +262,19 @@ class Lanes(unittest.TestCase):
         final = '{"type": "result", "result": "done"}\n'
         with mock.patch.object(R, "MAX_RESULT_READ", 200), mock.patch.object(R, "TAIL_READ", 120):
             touch(LANES / "finished.jsonl", event * 8 + final, mtime=NOW - 15 * 60)
+            touch(LANES / "failed.jsonl", event * 8 + '{"type": "result", "subtype": "error_max_turns"}\n', mtime=NOW - 15 * 60)
             touch(LANES / "inflight.jsonl", event * 8, mtime=NOW - 15 * 60)
             touch(LANES / "cut.jsonl", event * 8 + '{"type": "result", "result": "do', mtime=NOW - 15 * 60)
             touch(LANES / "oneline.json", '{"response": "' + "y" * 400 + '"}', mtime=NOW - 15 * 60)
             touch(LANES / "text.out", "log line\n" * 40 + final, mtime=NOW - 15 * 60)
             r, found, _ = self.judged()
         self.assertTrue(all(x["size"] > 200 and x["result"] == "ok" for x in r["lanes"]))
-        self.assertEqual({x["lane"]: x["done"] for x in r["lanes"]},
-                         {"finished": True, "inflight": False, "cut": False, "oneline": False, "text": False})
-        self.assertEqual(found, [("runs.lane_quiet:cut", "warn"), ("runs.lane_quiet:inflight", "warn"),
-                                 ("runs.lane_quiet:oneline", "warn"), ("runs.lane_quiet:text", "warn")])
+        self.assertEqual({x["lane"]: (x["done"], x["error"]) for x in r["lanes"]},
+                         {"finished": (True, None), "failed": (True, "error_max_turns"), "inflight": (False, None),
+                          "cut": (False, None), "oneline": (False, None), "text": (False, None)})
+        self.assertEqual(found, [("runs.lane_failed:failed", "warn"), ("runs.lane_quiet:cut", "warn"),
+                                 ("runs.lane_quiet:inflight", "warn"), ("runs.lane_quiet:oneline", "warn"),
+                                 ("runs.lane_quiet:text", "warn")])
 
     def test_run_pids_dead_caught_without_lane_files_or_with_live_peer(self):
         # Dead --pid with no --lane at all
