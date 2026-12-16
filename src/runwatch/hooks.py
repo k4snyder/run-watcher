@@ -721,6 +721,11 @@ def main(argv):
                                 "nothing was checked."})
         return 0
     data, err = read_input()
+    if os.environ.get("RUNWATCH_DAEMON") == "1":
+        # The watcher's usage probes (its own and run-planner's `claude -p /usage`) start Claude Code, which runs
+        # these hooks with the watcher's environment. Doing nothing there stops a probe that outlives a stopping
+        # watcher from starting a second one.
+        return 0
     try:
         if opts.event == "pre-tool":
             if err:

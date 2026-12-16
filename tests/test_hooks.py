@@ -272,6 +272,19 @@ class EntryPoint(unittest.TestCase):
         self.assertIn("went ahead unchecked", json.loads(out)["systemMessage"])
         self.assertIn("boom", (state_dir() / "crash.log").read_text(encoding="utf-8"))
 
+    def test_inside_the_watchers_own_probe_the_hooks_do_nothing(self):
+        # `claude -p /usage` runs Claude Code with the watcher's environment, and so runs these hooks.
+        put_brake("all", hold=True)
+        with mock.patch.dict(os.environ, {"RUNWATCH_DAEMON": "1"}), \
+                mock.patch("runwatch.daemon.spawn_detached") as spawn, \
+                mock.patch("runwatch.daemon.daemon_status", return_value={"running": False, "pid": None}):
+            for event, payload in (("pre-tool", {"session_id": "p", "tool_name": "Agent", "tool_input": {}}),
+                                   ("session-start", {"session_id": "p", "source": "startup"}),
+                                   ("prompt", {"session_id": "p", "prompt": "/usage"})):
+                self.assertEqual(self.run_main([event], json.dumps(payload)), (0, ""), event)
+        spawn.assert_not_called()
+        self.assertFalse((state_dir() / hooks.SESSIONS_DIR / "p").exists())
+
     def test_cli_routes_hook_before_argparse_and_runs_no_probe(self):
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
         env.pop("RUNWATCH_RUN", None)
