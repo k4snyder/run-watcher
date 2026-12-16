@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Read the guide
+    url: https://k4snyder.github.io/run-watcher/
+    about: Setup, commands and examples, in one page.
