@@ -5,6 +5,7 @@ Agents quiet and the brake ignored need the Claude log ledger, so they are judge
 import glob
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -14,14 +15,25 @@ from .host import pid_alive
 
 GIT_TIMEOUT = 5
 MAX_RESULT_READ = 1024 * 1024  # 1 MB cap so large active logs never spike RSS
+TAIL_READ = 256 * 1024         # a larger file is judged by its last complete line only
+RESULT_KEYS = ("result", "output", "response")
+# A document that says it is still going is never a final result, whatever else it holds.
+UNFINISHED_FLAGS = ("done", "finished", "complete", "completed")
+RUNNING_WORDS = frozenset(("running", "in_progress", "inprogress", "pending", "queued", "started", "starting",
+                           "streaming", "working", "processing"))
+# A final result that says it failed is finished, and never ok.
+FAILED_WORDS = frozenset(("error", "errored", "failed", "failure", "timeout", "timed_out", "cancelled", "canceled",
+                          "aborted"))
+_NOT_TOKEN_RX = re.compile(r"[^A-Za-z0-9_.-]+")
 
 
-def _safe_result_state(path, size):
+def _safe_result(path, size):
+    """(state, done, error) for a lane file, without reading a large one whole."""
     if size == 0:
-        return "zero bytes"
+        return "zero bytes", False, None
     if size > MAX_RESULT_READ:
-        return "ok"
-    return result_state(path)
+        return ("ok",) + _tail_result(path, size)
+    return result_detail(path)
 
 
 def _quiet():
@@ -37,32 +49,106 @@ def _pid_of(path):
     return None
 
 
-def result_state(path):
-    """'ok', or why a finished lane's result is empty: 'zero bytes', 'empty JSON', 'invalid JSON', 'empty result'."""
+def _filled(v):
+    return v not in (None, "", [], {}) and bool(str(v).strip())
+
+
+def _word(v):
+    return v.strip().lower().replace("-", "_").replace(" ", "_") if isinstance(v, str) else ""
+
+
+def _unfinished(data):
+    """The document says it is still going: a done-like flag is false, or its status or state is a running word."""
+    return (any(data.get(k) is False for k in UNFINISHED_FLAGS)
+            or any(_word(data.get(k)) in RUNNING_WORDS for k in ("status", "state")))
+
+
+def _result_error(data):
+    """Why a final result is a failure, or None: an error subtype, a failed status or state, or is_error."""
+    sub = data.get("subtype")
+    sub = _NOT_TOKEN_RX.sub("_", sub.strip())[:40] if isinstance(sub, str) else ""  # it goes into an alert line
+    if sub.lower().startswith("error"):
+        return sub
+    for k in ("status", "state"):
+        if _word(data.get(k)) in FAILED_WORDS:
+            return _word(data.get(k))
+    return (sub or "is_error") if data.get("is_error") is True else None
+
+
+def _judge_result(data, stream):
+    """(state, done, error) for a parsed result: the whole document, or the last line of a stream."""
+    if not isinstance(data, dict):
+        return "ok", False, None
+    final = data.get("type") == "result"
+    for k in RESULT_KEYS:
+        if k in data:
+            if not _filled(data[k]):
+                return "empty result", False, None
+            # A stream's last line is final only as a result; a whole document is final with any of the keys.
+            final = final or k == "result" or not stream
+            break
+    if not final or _unfinished(data):
+        return "ok", False, None
+    return "ok", True, _result_error(data)
+
+
+def result_detail(path):
+    """(state, done, error). state is 'ok', or why a finished lane's result is empty: 'zero bytes', 'empty JSON',
+    'invalid JSON', 'empty result', 'missing'. done is True only for a complete final result: one whole JSON
+    object with a result, or JSON lines that end in the result. Plain text, progress documents and a document
+    that says it is still going never are. error names why a final result is a failure, else None."""
     try:
         raw = Path(path).read_bytes()
     except OSError:
-        return "missing"
+        return "missing", False, None
     text = raw.decode("utf-8", "replace").strip()
     if not raw:
-        return "zero bytes"
+        return "zero bytes", False, None
     if text in ("{}", "[]", "null", '""'):
-        return "empty JSON"
-    looks_json = Path(path).suffix.lower() in (".json", ".jsonl") or text[:1] in ("{", "[")
-    if looks_json:
-        try:
-            data = json.loads(text)
-        except ValueError:
-            try:  # a JSON-lines result: judge the last line
-                data = json.loads(text.splitlines()[-1])
-            except (ValueError, IndexError):
-                return "invalid JSON"
-        if isinstance(data, dict):
-            for k in ("result", "output", "response"):
-                if k in data:
-                    v = data[k]
-                    return "ok" if (v not in (None, "", [], {}) and str(v).strip()) else "empty result"
-    return "ok"
+        return "empty JSON", False, None
+    suffix = Path(path).suffix.lower()
+    if not (suffix in (".json", ".jsonl") or text[:1] in ("{", "[")):
+        return "ok", False, None
+    stream = suffix == ".jsonl"
+    try:
+        data = json.loads(text)
+    except ValueError:
+        stream = True
+        try:  # a JSON-lines result: judge the last line
+            data = json.loads(text.splitlines()[-1])
+        except (ValueError, IndexError):
+            return "invalid JSON", False, None
+    return _judge_result(data, stream)
+
+
+def result_info(path):
+    """(state, done): result_detail without the error."""
+    return result_detail(path)[:2]
+
+
+def result_state(path):
+    """'ok', or why a finished lane's result is empty: 'zero bytes', 'empty JSON', 'invalid JSON', 'empty result'."""
+    return result_detail(path)[0]
+
+
+def _tail_result(path, size):
+    """(done, error). Over MAX_RESULT_READ the file is not read whole: only a JSON result's last complete line
+    can show that it finished."""
+    try:
+        with open(path, "rb") as f:
+            if not (Path(path).suffix.lower() in (".json", ".jsonl") or f.read(64).lstrip()[:1] in (b"{", b"[")):
+                return False, None  # plain text is never a result, so a large log costs one small read
+            f.seek(max(0, size - TAIL_READ))
+            tail = f.read(TAIL_READ).decode("utf-8", "replace").strip()
+    except OSError:
+        return False, None
+    _, cut, last = tail.rpartition("\n")
+    if not cut:  # no line start inside the tail, so the last line is not whole
+        return False, None
+    try:
+        return _judge_result(json.loads(last), stream=True)[1:]
+    except ValueError:
+        return False, None
 
 
 def read_lanes(ctx, alive=pid_alive):
@@ -91,16 +177,17 @@ def read_lanes(ctx, alive=pid_alive):
                     is_alive = bool(alive(pid))
                 else:
                     is_alive = run_alive
-                res = None if is_alive else _safe_result_state(f, st.st_size)
+                # A lane whose own process lives is not read. Any other lane's file can show that it finished.
+                file_res, done, err = (None, False, None) if (pid and is_alive) else _safe_result(f, st.st_size)
+                res = None if is_alive else file_res
                 if not pid:
-                    file_res = _safe_result_state(f, st.st_size) if is_alive else res
                     if file_res == "ok":
                         unowned_ok += 1
                     elif is_alive is False and res not in (None, "ok"):
                         unowned_empty_dead += 1
                 lanes.append({"run": run["name"], "lane": Path(f).stem, "path": f, "size": st.st_size,
                               "quiet_s": max(0.0, now - st.st_mtime), "pid": pid, "alive": is_alive,
-                              "result": res})
+                              "result": res, "done": done, "error": err})
             for pf in sorted(glob.glob(os.path.join(os.path.dirname(pat) or ".", "*.pid"))):
                 if pf in seen_pid:
                     continue
@@ -117,13 +204,14 @@ def read_lanes(ctx, alive=pid_alive):
                     continue
                 if not alive(pid):
                     lanes.append({"run": run["name"], "lane": stem, "path": out, "size": None, "quiet_s": None,
-                                  "pid": pid, "alive": False, "result": "missing"})
+                                  "pid": pid, "alive": False, "result": "missing", "done": False, "error": None})
         live_unowned = [p for p in run_pids if p not in sidecar_pids and pid_state[p]]
         dead_unowned = [p for p in run_pids if p not in sidecar_pids and not pid_state[p]]
         covered = max(0, unowned_ok - len(live_unowned)) + unowned_empty_dead
         for p in dead_unowned[covered:]:
             lanes.append({"run": run["name"], "lane": f"pid-{p}", "path": None, "size": None,
-                          "quiet_s": None, "pid": p, "alive": False, "result": "missing"})
+                          "quiet_s": None, "pid": p, "alive": False, "result": "missing", "done": False,
+                          "error": None})
     return {"lanes": lanes}
 
 
@@ -133,7 +221,17 @@ def judge_lanes(r, ctx):
     out = []
     for ln in r["lanes"]:
         key = ln["lane"]
-        if ln["alive"] is True and ln["quiet_s"] is not None and ln["quiet_s"] >= warn_m * 60:
+        done = bool(ln.get("done"))  # a complete final result: the lane finished, however long ago it last wrote
+        if ln.get("error"):  # finished, and its result says it failed: never ok, and not stuck either
+            out.append(finding(f"runs.lane_failed:{key}", "warn",
+                               f"Lane {key} ended with an error ({ln['error']}).",
+                               facts={"rule": "a lane's final result says it failed",
+                                      "inputs": {"file": ln["path"], "error": ln["error"], "pid": ln["pid"]},
+                                      "notes": ["The result is complete, so the lane is not stuck: it stopped on this error. "
+                                                "Check what it left before counting its work as done."]},
+                               suggest=f"runwatch explain runs.lane_failed:{key}"))
+            continue
+        if ln["alive"] is True and not done and ln["quiet_s"] is not None and ln["quiet_s"] >= warn_m * 60:
             sev = "crit" if ln["quiet_s"] >= crit_m * 60 else "warn"
             out.append(finding(f"runs.lane_quiet:{key}", sev,
                                f"Lane {key} has written nothing for {fmt_duration(ln['quiet_s'])} while its process is still alive.",
@@ -150,7 +248,7 @@ def judge_lanes(r, ctx):
                                           "inputs": {"file": ln["path"], "result": ln["result"], "size": ln["size"]},
                                           "thresholds": {"lane_quiet_warn": [warn_m, cfg.source("runs", "lane_quiet_warn")]},
                                           "notes": ["Pass --pid or write a <lane>.pid sidecar so run-watcher can tell whether the process is still alive."]}))
-            else:
+            elif not done:
                 sev = "crit" if ln["quiet_s"] >= crit_m * 60 else "warn"
                 out.append(finding(f"runs.lane_quiet:{key}", sev,
                                    f"Lane {key} has written nothing for {fmt_duration(ln['quiet_s'])} during an active run (no PID tracked).",
@@ -158,7 +256,8 @@ def judge_lanes(r, ctx):
                                           "inputs": {"file": ln["path"], "pid": None, "size": ln["size"]},
                                           "thresholds": {"lane_quiet_warn": [warn_m, cfg.source("runs", "lane_quiet_warn")],
                                                          "lane_quiet_crit": [crit_m, cfg.source("runs", "lane_quiet_crit")]},
-                                          "notes": ["Pass --pid or write a <lane>.pid sidecar so run-watcher can distinguish finished lanes from stuck ones."]},
+                                          "notes": ["With no PID, only a file that is a complete JSON result counts as finished. For other output pass "
+                                                    "--pid or write a <lane>.pid sidecar so run-watcher can tell a finished lane from a stuck one."]},
                                    suggest=f"runwatch explain runs.lane_quiet:{key}"))
         elif ln["alive"] is False and ln["result"] == "missing":
             if ln.get("path"):
@@ -179,10 +278,15 @@ def judge_lanes(r, ctx):
 def summary_lanes(r, ctx):
     if not r["lanes"]:
         return []
-    writing = sum(1 for x in r["lanes"] if x["alive"] is not False and (x["quiet_s"] or 0) < 60 and x.get("path"))
+    writing = sum(1 for x in r["lanes"] if x["alive"] is not False and not x.get("done")
+                  and (x["quiet_s"] or 0) < 60 and x.get("path"))
     bits = [f"{writing} lane{'s' if writing != 1 else ''} writing"]
     for x in r["lanes"]:
-        if x["alive"] is not False and x["quiet_s"] is not None and x["quiet_s"] >= 60 * 5:
+        if x.get("error"):
+            bits.append(f"lane {x['lane']} ended with an error ({x['error']})")
+        elif x.get("done"):
+            bits.append(f"lane {x['lane']} finished (ok)")
+        elif x["alive"] is not False and x["quiet_s"] is not None and x["quiet_s"] >= 60 * 5:
             bits.append(f"lane {x['lane']} quiet {fmt_duration(x['quiet_s'])}")
         elif x["alive"] is False:
             bits.append(f"lane {x['lane']} finished ({x['result']})")
